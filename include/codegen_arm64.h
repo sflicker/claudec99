@@ -10,7 +10,9 @@
  * arm64-macos-backend-roadmap.md for the phased plan.
  *
  * Stage 182 (Phase 2): signed int/long locals and straight-line integer
- * arithmetic.  Locals live in frame slots addressed from x29. */
+ * arithmetic.  Locals live in frame slots addressed from x29.
+ *
+ * Stage 184 (Phase 4): int/long parameters and direct calls. */
 
 /* Stage 182: one block-scope local variable. */
 typedef struct {
@@ -53,6 +55,8 @@ typedef struct {
     Vec jumps;               /* Arm64Jump, innermost last */
     Vec switches;            /* Arm64Switch, innermost last */
     Vec user_labels;         /* const char *, labels of the current function */
+    /* Stage 184: functions and calls. */
+    ASTNode *tu;             /* translation unit, for function lookup */
 } CodeGenArm64;
 
 void codegen_arm64_init(CodeGenArm64 *cg, FILE *output);

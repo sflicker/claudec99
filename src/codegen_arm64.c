@@ -24,6 +24,12 @@
  * are L<func>_usr_<name>.  At every statement boundary sp equals
  * x29 - frame_size, so every jump is a plain branch.
  *
+ * Stage 184 (Phase 4): int/long parameters and direct calls (`bl _f`),
+ * void functions and `return;`.  Arguments 1-8 go in x0-x7; later ones
+ * go on the stack packed at natural size and alignment (the Apple ARM64
+ * rule).  Arguments are evaluated and pushed left to right, then moved
+ * into place just before the bl.
+ *
  * Value model: every expression leaves its result in w0 (int) or x0
  * (long); arm64_expr_is_long() gives an expression's width.  Binary
  * operators use a stack machine: the left operand is pushed with
@@ -164,6 +170,7 @@ void codegen_arm64_init(CodeGenArm64 *cg, FILE *output) {
     vec_init(&cg->jumps, sizeof(Arm64Jump));
     vec_init(&cg->switches, sizeof(Arm64Switch));
     vec_init(&cg->user_labels, sizeof(const char *));
+    cg->tu = NULL;
 }
 
 void codegen_arm64_free(CodeGenArm64 *cg) {
@@ -221,6 +228,37 @@ static int arm64_alloc_slot(int *next_offset, int is_long) {
     int size = is_long ? 8 : 4;
     *next_offset = (*next_offset + size + size - 1) / size * size;
     return *next_offset;
+}
+
+/* Stage 184: offset of the next stack argument (arguments 9 and later)
+ * under Apple's packing: natural size and alignment, int 4, long 8.
+ * Shared by the caller and the callee so they agree. */
+static int arm64_stack_arg_offset(int *next, int is_long) {
+    int size = is_long ? 8 : 4;
+    int off = (*next + size - 1) / size * size;
+    *next = off + size;
+    return off;
+}
+
+/* Stage 184: first translation-unit-level declaration or definition of a
+ * function (mirrors codegen_find_function_decl in codegen.c). */
+static ASTNode *arm64_find_function(CodeGenArm64 *cg, const char *name) {
+    int i;
+    if (!cg->tu) return NULL;
+    for (i = 0; i < cg->tu->child_count; i++) {
+        ASTNode *c = cg->tu->children[i];
+        if (c->type == AST_FUNCTION_DECL && strcmp(c->value, name) == 0)
+            return c;
+    }
+    return NULL;
+}
+
+/* Stage 184: reject a parameter that is not int/long/long long. */
+static void arm64_check_param(ASTNode *p, ASTNode *where) {
+    if ((p->decl_type != TYPE_INT && !arm64_kind_is_long(p->decl_type)) ||
+        p->is_unsigned)
+        arm64_unsupported_type(where, p->decl_type, p->is_unsigned,
+                               " parameter type");
 }
 
 /* Pre-scan: size every declaration in a statement tree.  Stage 183:
@@ -324,6 +362,9 @@ static int arm64_expr_is_long(CodeGenArm64 *cg, ASTNode *e) {
         return arm64_expr_is_long(cg, e->children[0]);
     case AST_COMMA_EXPR:
         return arm64_expr_is_long(cg, e->children[e->child_count - 1]);
+    case AST_FUNCTION_CALL:
+        /* Stage 184: the parser sets decl_type to the return type. */
+        return arm64_kind_is_long(e->decl_type);
     default:
         return 0;
     }
@@ -502,6 +543,87 @@ static void arm64_inc_dec(CodeGenArm64 *cg, ASTNode *e) {
     }
 }
 
+/* Stage 184: direct call f(a0, ..., a(N-1)).  Each argument is evaluated
+ * at its parameter's width (its own width without a prototype) and
+ * pushed, so argument i sits at [sp, #16*(N-1-i)].  With N <= 8 the
+ * pushes are popped straight into x(N-1)..x0.  With N > 8 an area of A
+ * bytes is reserved below them for the packed stack arguments, the
+ * stack arguments are copied in, x0-x7 are loaded, and everything is
+ * released after the bl. */
+/* Stage 184: the i-th AST_PARAM of a function declaration, or NULL. */
+static ASTNode *arm64_param_at(ASTNode *func, int i) {
+    int j;
+    for (j = 0; j < func->child_count; j++) {
+        if (func->children[j]->type != AST_PARAM) continue;
+        if (i == 0) return func->children[j];
+        i--;
+    }
+    return NULL;
+}
+
+/* Stage 184: width argument i of a call is passed at: the parameter's
+ * width under a prototype, otherwise the argument's own width (what the
+ * default argument promotions give for int/long). */
+static int arm64_arg_is_long(CodeGenArm64 *cg, ASTNode *e, ASTNode *callee,
+                             int i) {
+    ASTNode *p = NULL;
+    if (callee && !callee->is_no_prototype) p = arm64_param_at(callee, i);
+    if (p) return arm64_kind_is_long(p->decl_type);
+    return arm64_expr_is_long(cg, e->children[i]);
+}
+
+static void arm64_call(CodeGenArm64 *cg, ASTNode *e) {
+    ASTNode *callee = arm64_find_function(cg, e->value);
+    int n = e->child_count;
+    int i;
+
+    if (callee && callee->is_variadic)
+        arm64_unsupported(e, "call to variadic function");
+    if (e->decl_type != TYPE_INT && e->decl_type != TYPE_VOID &&
+        !arm64_kind_is_long(e->decl_type))
+        arm64_unsupported_type(e, e->decl_type, 0, " return type");
+    if (callee && !callee->is_no_prototype) {
+        for (i = 0; i < callee->child_count; i++) {
+            if (callee->children[i]->type == AST_PARAM)
+                arm64_check_param(callee->children[i], e);
+        }
+    }
+
+    for (i = 0; i < n; i++) {
+        arm64_expr_as(cg, e->children[i], arm64_arg_is_long(cg, e, callee, i));
+        fprintf(cg->output, "\tstr\tx0, [sp, #-16]!\n");
+    }
+
+    if (n <= 8) {
+        for (i = n - 1; i >= 0; i--)
+            fprintf(cg->output, "\tldr\tx%d, [sp], #16\n", i);
+        fprintf(cg->output, "\tbl\t_%s\n", e->value);
+    } else {
+        int next = 0;
+        int area;
+        for (i = 8; i < n; i++)
+            arm64_stack_arg_offset(&next, arm64_arg_is_long(cg, e, callee, i));
+        area = (next + 15) / 16 * 16;
+        if (area + 16 * n > 4095)
+            arm64_unsupported(e, "call with more than 4095 bytes of arguments");
+        fprintf(cg->output, "\tsub\tsp, sp, #%d\n", area);
+        next = 0;
+        for (i = 8; i < n; i++) {
+            int is_long = arm64_arg_is_long(cg, e, callee, i);
+            int off = arm64_stack_arg_offset(&next, is_long);
+            fprintf(cg->output, "\tldr\tx0, [sp, #%d]\n",
+                    area + 16 * (n - 1 - i));
+            fprintf(cg->output, "\tstr\t%c0, [sp, #%d]\n",
+                    is_long ? 'x' : 'w', off);
+        }
+        for (i = 0; i < 8; i++)
+            fprintf(cg->output, "\tldr\tx%d, [sp, #%d]\n",
+                    i, area + 16 * (n - 1 - i));
+        fprintf(cg->output, "\tbl\t_%s\n", e->value);
+        fprintf(cg->output, "\tadd\tsp, sp, #%d\n", area + 16 * n);
+    }
+}
+
 static void arm64_expr(CodeGenArm64 *cg, ASTNode *e) {
     Arm64Local *l;
     ASTNode *rhs;
@@ -527,6 +649,10 @@ static void arm64_expr(CodeGenArm64 *cg, ASTNode *e) {
     case AST_ASSIGNMENT:
         name = arm64_assign_target(e, &rhs);
         l = arm64_require_local(cg, e, name);
+        /* Stage 184: same check and message as codegen.c. */
+        if (rhs->type == AST_FUNCTION_CALL && rhs->decl_type == TYPE_VOID)
+            compile_error("error: cannot use void function result in "
+                          "assignment to '%s'\n", l->name);
         arm64_expr_as(cg, rhs, l->is_long);
         arm64_slot_access(cg, "str", 0, l->is_long, l->offset);
         return;
@@ -540,6 +666,9 @@ static void arm64_expr(CodeGenArm64 *cg, ASTNode *e) {
         return;
     case AST_CONDITIONAL_EXPR:
         arm64_conditional(cg, e);
+        return;
+    case AST_FUNCTION_CALL:
+        arm64_call(cg, e);
         return;
     default:
         arm64_unsupported(e, arm64_construct_name(e->type));
@@ -834,10 +963,21 @@ static void arm64_statement(CodeGenArm64 *cg, ASTNode *s) {
         if (s->child_count > 0) arm64_expr(cg, s->children[0]);
         return;
     case AST_RETURN_STATEMENT:
-        if (s->child_count != 1)
-            arm64_unsupported(s, "return without a value");
-        arm64_expr_as(cg, s->children[0], cg->ret_is_long);
+        if (s->child_count > 0) {
+            /* Stage 184: same checks and messages as codegen.c. */
+            if (arm64_find_function(cg, cg->func_name)->decl_type == TYPE_VOID)
+                compile_error("error: void function '%s' cannot return a "
+                              "value\n", cg->func_name);
+            if (s->children[0]->type == AST_FUNCTION_CALL &&
+                s->children[0]->decl_type == TYPE_VOID)
+                compile_error("error: cannot use void function result as "
+                              "return value\n");
+            arm64_expr_as(cg, s->children[0], cg->ret_is_long);
+        }
         fprintf(cg->output, "\tb\tL%s_epilogue\n", cg->func_name);
+        return;
+    case AST_TYPEDEF_DECL:
+        /* Stage 184: a block-scope typedef or function declaration. */
         return;
     default:
         arm64_unsupported(s, arm64_construct_name(s->type));
@@ -859,17 +999,26 @@ static ASTNode *arm64_function_body(ASTNode *func) {
 static void arm64_function(CodeGenArm64 *cg, ASTNode *func, ASTNode *body) {
     int i;
     int frame = 0;
+    int nparam = 0;
+    int stack_next = 0;
 
-    /* Parameters are not supported yet (an empty `()`/`(void)` list
-     * produces no AST_PARAM children). */
+    /* Stage 184: int/long parameters (an empty `()`/`(void)` list
+     * produces no AST_PARAM children); void return allowed. */
     for (i = 0; i < func->child_count; i++) {
         if (func->children[i]->type == AST_PARAM)
-            arm64_unsupported(func->children[i], "function parameter");
+            arm64_check_param(func->children[i], func->children[i]);
     }
-    if (func->decl_type != TYPE_INT && !arm64_kind_is_long(func->decl_type))
+    if (func->decl_type != TYPE_INT && func->decl_type != TYPE_VOID &&
+        !arm64_kind_is_long(func->decl_type))
         arm64_unsupported_type(func, func->decl_type, 0, " return type");
 
-    /* Pre-scan: one slot per declaration, frame rounded up to 16. */
+    /* Pre-scan: one slot per parameter, then one per declaration, frame
+     * rounded up to 16. */
+    for (i = 0; i < func->child_count; i++) {
+        if (func->children[i]->type == AST_PARAM)
+            arm64_alloc_slot(&frame,
+                             arm64_kind_is_long(func->children[i]->decl_type));
+    }
     arm64_prescan(body, &frame);
     frame = (frame + 15) / 16 * 16;
     if (frame > 4095) {
@@ -897,6 +1046,30 @@ static void arm64_function(CodeGenArm64 *cg, ASTNode *func, ASTNode *body) {
     if (frame > 0)
         fprintf(cg->output, "\tsub\tsp, sp, #%d\n", frame);
 
+    /* Stage 184: parameters become scope-depth-0 locals.  The first
+     * eight arrive in x0-x7; the rest are read from the caller's
+     * outgoing area, which starts at [x29, #16] (past the saved
+     * x29/x30), packed as arm64_stack_arg_offset lays them out. */
+    for (i = 0; i < func->child_count; i++) {
+        ASTNode *p = func->children[i];
+        Arm64Local local;
+        if (p->type != AST_PARAM) continue;
+        local.name = p->value;
+        local.is_long = arm64_kind_is_long(p->decl_type);
+        local.offset = arm64_alloc_slot(&cg->next_offset, local.is_long);
+        local.scope_depth = 0;
+        vec_push(&cg->locals, &local);
+        if (nparam < 8) {
+            arm64_slot_access(cg, "str", nparam, local.is_long, local.offset);
+        } else {
+            fprintf(cg->output, "\tldr\t%c10, [x29, #%d]\n",
+                    local.is_long ? 'x' : 'w',
+                    16 + arm64_stack_arg_offset(&stack_next, local.is_long));
+            arm64_slot_access(cg, "str", 10, local.is_long, local.offset);
+        }
+        nparam++;
+    }
+
     arm64_statement(cg, body);
 
     /* Falling off the end: main returns 0 (C99 5.1.2.2.3); other
@@ -910,6 +1083,7 @@ static void arm64_function(CodeGenArm64 *cg, ASTNode *func, ASTNode *body) {
 
 void codegen_arm64_translation_unit(CodeGenArm64 *cg, ASTNode *tu) {
     int i;
+    cg->tu = tu;
     fprintf(cg->output, "\t.section\t__TEXT,__text,regular,pure_instructions\n");
     for (i = 0; i < tu->child_count; i++) {
         ASTNode *n = tu->children[i];
