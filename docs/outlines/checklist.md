@@ -2643,6 +2643,26 @@ TODO items completed this stage:
 
 ---
 
+## Stage 184 - ARM64 Functions and Calls (Phase 4)
+
+- [x] `include/codegen_arm64.h` / `src/codegen_arm64.c`: `CodeGenArm64` gains `ASTNode *tu`, set by `codegen_arm64_translation_unit`. `arm64_find_function` returns the first translation-unit-level `AST_FUNCTION_DECL` with the given name.
+- [x] Parameters: `int`/`long`/`long long` (not unsigned) get frame slots before body locals and are pushed at scope depth 0. The first eight are stored from `w<i>`/`x<i>`; later ones are loaded from the caller's stack area at `[x29, #16 + offset]` using Apple natural-size packing. Other parameter types are rejected with `<kind> parameter type`.
+- [x] Calls: direct calls to translation-unit and external functions. Arguments are converted to prototype parameter types (otherwise their own width, with `sxtw` for int to long). Up to eight arguments go in registers; more use a packed stack area, limited to 4095 bytes. Variadic callees are rejected with `call to variadic function`; non-integer return types with `<kind> return type`.
+- [x] Returns: `void` return type, `return;` branches to the epilogue, and block-scope function declarations (`AST_TYPEDEF_DECL` statements) emit nothing. Void-result errors match x86: `void function '<f>' cannot return a value`, `cannot use void function result as return value`, `cannot use void function result in assignment to '<x>'`.
+- [x] Removed the Stage 182 rejections for `function parameter`, `function call`, `void return type`, and `return without a value`. No tokenizer, parser, AST, or grammar changes; x86 targets unchanged.
+- [x] `src/version.c`: `VERSION_STAGE` set to `01840000`.
+- [x] `test/valid/arm64_tiers.txt`: `# Tier 4 — Phase 4 (stage 184)` section, 65 entries (61 existing plus 4 new).
+- [x] New tests: `test/valid/functions/test_ten_int_args__55.c`, `test/valid/functions/test_stack_args_mixed_width__49.c`, `test/valid/functions/test_call_int_arg_to_long_param__1.c`, `test/valid/functions/test_void_func_early_return__42.c`.
+- [x] Verification: native ARM64 `TARGET=arm64-macos ARM64_TIER=4` 504 of 1301 in scope, 504/504 pass; `ARM64_TIER=3` 439/439; `ARM64_TIER=2` 73/73; `ARM64_TIER=1` 5/5. Portable 2178/2178 (249 unit, 1301 valid, 261 invalid, 196 integration, 50 print-AST, 100 print-tokens, 21 print-asm). Linux-target `.asm` byte-identical to Stage 183 except `test_predefined_macro_time__0`. No tier-4 manifest entries removed.
+- [x] Self-host on macOS ARM64: C0 `.01340`, C1 `.01341`, C2 `.01342`; each stage 2178/2178. Checkpoint commits `dbd94bd` (C0), `1fa55f2` (C1); report `917913c`.
+- [ ] Self-host on Linux x86-64 not run (pending).
+- [ ] Follow-ups: indirect calls and pointer parameters (Phase 6); globals and static/extern locals (Phase 5); variadic calls (Phase 9); unsigned and narrow types, including narrow argument extension (Phase 7); floating point (Phase 8); `bin/cc99` macOS support; compile-error line numbers offset by ~5 lines in both backends (pre-existing).
+
+TODO items completed this stage:
+- No existing TODO items completed (Phase 4 roadmap item; see `docs/outlines/arm64-macos-backend-roadmap.md`)
+
+---
+
 ## TODO
 
 ### Preprocessor

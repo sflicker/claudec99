@@ -147,7 +147,7 @@ ccompiler [--help] [--version] [--print-ast | --print-tokens] [-v] [-Werror] [-W
 - `-std=<std>` / `-ansi`: accepted and ignored (always compiles as C99).
 - `-isystem <dir>`: treated as `-I<dir>` (system include path).
 - `-w`: suppress all warnings (no-op until warning diagnostics are implemented).
-- `--target=<target>`: code generation target. `x86_64-linux` (ELF64, `main` symbols, `.note.GNU-stack` footer), `x86_64-macos` (Mach-O64, `_`-prefixed C symbols, no `.note.GNU-stack` footer), or `arm64-macos` (experimental) — native ARM64 backend, writes `<name>.s` (assemble/link with `clang -arch arm64`); currently straight-line signed `int`/`long` code (locals, arithmetic/bitwise/shift, unary, assignment, `++`/`--`, comma) in parameterless functions. Default: the host platform (`x86_64-macos` on macOS, `x86_64-linux` otherwise).
+- `--target=<target>`: code generation target. `x86_64-linux` (ELF64, `main` symbols, `.note.GNU-stack` footer), `x86_64-macos` (Mach-O64, `_`-prefixed C symbols, no `.note.GNU-stack` footer), or `arm64-macos` (experimental) — native ARM64 backend, writes `<name>.s` (assemble/link with `clang -arch arm64`); currently signed `int`/`long` code: locals, arithmetic/bitwise/shift, unary, assignment, `++`/`--`, comma, comparisons, `&&`/`||`/`!`, `?:`, `if`/loops/`switch`/`goto`, `int`/`long`/`long long` parameters (including beyond eight, with Apple stack packing), direct calls to translation-unit and external functions, `void` functions and `return;`, and block-scope function declarations. Default: the host platform (`x86_64-macos` on macOS, `x86_64-linux` otherwise).
 
 End-to-end build and run:
 
@@ -248,6 +248,10 @@ int main() {
 ```
 
 ## What the compiler currently supports
+
+Through Stage 184 (ARM64 functions and calls):
+
+> Stage 184 extends the experimental `arm64-macos` backend (Phase 4 of the ARM64/macOS roadmap) with functions and calls. Supported: `int`, `long`, and `long long` parameters (including parameters beyond the eighth, placed on the stack with Apple's natural-size packing), direct calls by name to functions in the translation unit and to external functions, arguments converted to the callee's parameter types, `void` functions and `return;`, and block-scope function declarations. Everything from Stage 183 remains supported. Variadic calls, pointer and aggregate parameters and indirect calls, globals, unsigned and narrow types, and floating point remain rejected with `arm64-macos: <construct> not yet supported`. Native tier-4 run: 504 of 1301 tests in scope, 504/504 pass; tier 3 remains 439/439, tier 2 73/73, and tier 1 5/5. Portable suite: 2178/2178 on macOS (249 unit, 1301 valid, 261 invalid, 196 integration, 50 print-AST, 100 print-tokens, 21 print-asm). The C0→C1→C2 self-host passes on macOS ARM64. No tokenizer, parser, AST, or grammar changes.
 
 Through Stage 183 (ARM64 comparisons and control flow):
 
