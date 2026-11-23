@@ -282,7 +282,7 @@ based on the constant value.
 
 ---
 
-## Phase 4 — Functions and Calls
+## Phase 4 — Functions and Calls ✅ Stage 184
 
 **Goal:** Compile multi-parameter functions and direct calls. (Indirect calls moved to
 Phase 6 by Stage 184.)
@@ -323,6 +323,21 @@ Phase 6 by Stage 184.)
   Phase 9) and `stdlib/test_time_time` (pointer parameter, Phase 6).
 - The parser does not check `void` results; the x86 backend does, in `codegen.c`.
   The ARM64 backend repeats its three checks with the same messages.
+- Result: `CodeGenArm64` gains `tu`, used by `arm64_find_function` (the first
+  translation-unit declaration, as in x86). `arm64_stack_arg_offset` gives the Apple
+  packing for both sides of a call: the callee reads stack parameters from
+  `[x29, #16 + off]` through `w10`/`x10`, and the caller reserves the packed area
+  below its pushed arguments, copies the stack arguments in, loads `x0`–`x7` and
+  releases everything after the `bl`. Calls whose argument area exceeds 4095 bytes are
+  rejected. The Stage 182 `function parameter`, `function call`, `void return type`
+  and `return without a value` rejections are gone. All 65 tier-4 entries pass; none
+  were removed under the unexpected-failure rule. `TARGET=arm64-macos ARM64_TIER=4`
+  passes 504/504 natively (504 of 1301 in scope), and tiers 3, 2 and 1 still pass
+  439/439, 73/73 and 5/5. The default macOS suite passes 2178/2178. Only
+  `src/codegen_arm64.c` changed among the code generators. Linux-target `.asm` from
+  the Stage 184 C2 is byte-identical to the Stage 183 C2's, apart from `__TIME__`.
+  The C0→C1→C2 self-host passes on macOS, and the self-hosted C2 also passes tier 4
+  at 504/504.
 
 ---
 
@@ -453,7 +468,7 @@ spec and implementation are committed.
 | 1     | 181   | ARM64 skeleton + `ARM64_TIER` gating                 | Tier 1 — simple return                        | [x]  |
 | 2     | 182   | Arithmetic, local variables                          | Tier 2 — arithmetic/assignment/expressions    | [x]  |
 | 3     | 183   | Control flow                                         | Tier 3 — comparisons/control_flow             | [x]  |
-| 4     | 184   | Functions and calls                                  | Tier 4 — functions                            | [ ]  |
+| 4     | 184   | Functions and calls                                  | Tier 4 — functions                            | [x]  |
 | 5     | 185   | Globals, string literals                             | Tier 5 — strings/declarations                 | [ ]  |
 | 6     | 186   | Pointers, arrays, structs                            | Tier 6 — pointers/arrays/structs              | [ ]  |
 | 7     | 187   | Type-width loads, sign extension                     | Tier 7 — chars/casting/bitwise                | [ ]  |
@@ -461,13 +476,16 @@ spec and implementation are committed.
 | 9     | 189   | Variadic functions, printf                           | Tier 9 — varargs/stdlib                       | [ ]  |
 | 10    | 190   | Full test suite + ARM64 self-host                    | Tier 10 — complete                            | [ ]  |
 
-**Next up:** Phase 4 (stage 184) — functions and calls (spec written).
+**Next up:** Phase 5 (stage 185) — globals and string literals.
 
-### Open items (as of Stage 183)
+### Open items (as of Stage 184)
 
-- **Linux self-host pending.** Stages 180–183 were self-hosted on macOS ARM64 only.
-  For stages 180–182, Linux-target `.asm` was verified byte-identical to the previous
-  stage instead. That check was skipped for Stage 183.
+- **Linux self-host pending.** Stages 180–184 were self-hosted on macOS ARM64 only.
+  For stages 180–182 and 184, Linux-target `.asm` was verified byte-identical to the
+  previous stage instead. That check was skipped for Stage 183.
+- **Host-dependent x86 output.** An AppleClang-built compiler emits `mov eax, -1` for
+  `test_enum_const_expr_complement__0`, where a self-hosted one emits the equivalent
+  `mov eax, 4294967295`. `.asm` comparisons must use compilers built the same way.
 - **Skeleton-test probe.** `test_arm64_skeleton_asm` checks the "not yet supported"
   path with a `double` local. Move it to a still-rejected construct (e.g. varargs)
   when Phase 8 lands.
