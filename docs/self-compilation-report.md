@@ -1,5 +1,47 @@
 # Self-Compilation Diagnostic Report
 
+## Issues found during stage 184 self-hosting test
+
+None. The expanded ARM64 backend `src/codegen_arm64.c` (parameter slots
+and prologue stores, direct calls with Apple natural-size stack-argument
+packing, `void` functions and `return;`, and the void-result checks)
+self-compiled on the first attempt with no source changes during the
+bootstrap. The self-hosted C2 (x86_64 Mach-O under Rosetta 2) was used to
+drive the native ARM64 tier runs: `TARGET=arm64-macos ARM64_TIER=4` gives
+504 of 1301 tests in scope, 504/504 passing natively. The same harmless
+`ld` warnings as stages 180–183 (`pointer not aligned`, `no platform load
+command`) appear when linking C1/C2.
+
+Linux-target `.asm` for all test sources was compared against a stage 183
+baseline produced by the stage 183 C2. With the stage 184 C2, the output
+is byte-identical except `test_predefined_macro_time__0` (the `__TIME__`
+string). Observation (pre-existing, not caused by this stage): a compiler
+built by AppleClang emits `mov eax, -1` for
+`test_enum_const_expr_complement__0` where a self-hosted compiler emits
+the equivalent `mov eax, 4294967295`, so the comparison must use
+compilers built the same way.
+
+The Linux x86-64 self-host remains **pending** (not runnable from this
+host).
+
+## Result (stage 184, macOS ARM64 host)
+
+**Date:** 2026-11-22
+**Method:** `./build.sh --mode=self-host` (macOS ARM64; C1/C2 via Rosetta 2)
+
+| Step | Binary | Version | BuiltBy | Tests |
+|------|--------|---------|---------|-------|
+| C0 | `build/ccompiler-c0` (arm64) | `00.03.01840000.01340` | `AppleClang_21_0_0_21000101` | 2178 portable |
+| C1 | `build/ccompiler-c1` (x86_64 Mach-O) | `00.03.01840000.01341` | `ClaudeC99_v00_03_01840000_01340` | 2178 portable |
+| C2 | `build/ccompiler-c2` (x86_64 Mach-O) | `00.03.01840000.01342` | `ClaudeC99_v00_03_01840000_01341` | 2178 portable |
+
+Native ARM64 tier runs (`TARGET=arm64-macos`, C2): `ARM64_TIER=1` 5/5,
+`ARM64_TIER=2` 73/73, `ARM64_TIER=3` 439/439, `ARM64_TIER=4` 504/504.
+System-include, optional-library, and build-tool suites are Linux-only and
+were not run.
+
+---
+
 ## Issues found during stage 183 self-hosting test
 
 None. The expanded ARM64 backend `src/codegen_arm64.c` (comparisons,
