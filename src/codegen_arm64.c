@@ -30,6 +30,13 @@
  * rule).  Arguments are evaluated and pushed left to right, then moved
  * into place just before the bl.
  *
+ * Stage 185 (Phase 5): file-scope int/long objects and block-scope
+ * statics.  A pre-pass merges the file-scope declarations; all data is
+ * emitted after the last function (__DATA,__data or .zerofill).  Objects
+ * in this file are reached with adrp + [x9, _x@PAGEOFF]; an extern-only
+ * object goes through the GOT.  A block-scope static is the local symbol
+ * _<func>.<name>.<n>, initialized at compile time.
+ *
  * Value model: every expression leaves its result in w0 (int) or x0
  * (long); arm64_expr_is_long() gives an expression's width.  Binary
  * operators use a stack machine: the left operand is pushed with
@@ -171,6 +178,8 @@ void codegen_arm64_init(CodeGenArm64 *cg, FILE *output) {
     vec_init(&cg->switches, sizeof(Arm64Switch));
     vec_init(&cg->user_labels, sizeof(const char *));
     cg->tu = NULL;
+    vec_init(&cg->globals, sizeof(Arm64Local));
+    vec_init(&cg->statics, sizeof(Arm64Static));
 }
 
 void codegen_arm64_free(CodeGenArm64 *cg) {
@@ -183,6 +192,16 @@ void codegen_arm64_free(CodeGenArm64 *cg) {
     }
     vec_free(&cg->switches);
     vec_free(&cg->user_labels);
+    /* Stage 185: every symbol string is owned by exactly one place: a
+     * statics entry, or (for an extern-only object) its globals entry. */
+    for (i = 0; i < cg->statics.len; i++)
+        free((char *)((Arm64Static *)vec_get(&cg->statics, i))->symbol);
+    for (i = 0; i < cg->globals.len; i++) {
+        Arm64Local *g = (Arm64Local *)vec_get(&cg->globals, i);
+        if (g->via_got) free((char *)g->symbol);
+    }
+    vec_free(&cg->globals);
+    vec_free(&cg->statics);
 }
 
 /* ------------------------------------------------------------------ */
@@ -201,11 +220,29 @@ static Arm64Local *arm64_find_local(CodeGenArm64 *cg, const char *name) {
     return NULL;
 }
 
-/* Look up a variable reference that must name a local. */
-static Arm64Local *arm64_require_local(CodeGenArm64 *cg, ASTNode *node,
-                                       const char *name) {
+/* Stage 185: file-scope object by name. */
+static Arm64Local *arm64_find_global(CodeGenArm64 *cg, const char *name) {
+    size_t i;
+    for (i = 0; i < cg->globals.len; i++) {
+        Arm64Local *g = (Arm64Local *)vec_get(&cg->globals, i);
+        if (strcmp(g->name, name) == 0) return g;
+    }
+    return NULL;
+}
+
+/* Stage 185: locals (including parameters and block-scope statics) first,
+ * innermost first, so they shadow file-scope objects. */
+static Arm64Local *arm64_find_var(CodeGenArm64 *cg, const char *name) {
     Arm64Local *l = arm64_find_local(cg, name);
-    if (!l) arm64_unsupported(node, "global variable");
+    return l ? l : arm64_find_global(cg, name);
+}
+
+/* Look up a variable reference.  A name that is not an object is a
+ * function designator used as a value (Phase 6). */
+static Arm64Local *arm64_require_var(CodeGenArm64 *cg, ASTNode *node,
+                                     const char *name) {
+    Arm64Local *l = arm64_find_var(cg, name);
+    if (!l) arm64_unsupported(node, "function designator");
     return l;
 }
 
@@ -270,7 +307,9 @@ static void arm64_prescan(ASTNode *node, int *next_offset) {
     int i;
     if (!node) return;
     if (node->type == AST_DECLARATION) {
-        arm64_alloc_slot(next_offset, arm64_kind_is_long(node->decl_type));
+        /* Stage 185: a block-scope static has no frame slot. */
+        if (!(node->storage_class & SC_STATIC))
+            arm64_alloc_slot(next_offset, arm64_kind_is_long(node->decl_type));
         return;
     }
     for (i = 0; i < node->child_count; i++)
@@ -288,6 +327,25 @@ static void arm64_slot_access(CodeGenArm64 *cg, const char *op, int reg,
     } else {
         fprintf(cg->output, "\tsub\tx9, x29, #%d\n", offset);
         fprintf(cg->output, "\t%s\t%c%d, [x9]\n", op, r, reg);
+    }
+}
+
+/* Stage 185: load or store w<reg>/x<reg> to a variable: a frame slot, a
+ * symbol in this file (adrp + @PAGEOFF), or an extern-only object
+ * through the GOT.  The whole address sequence is emitted every time. */
+static void arm64_var_access(CodeGenArm64 *cg, const char *op, int reg,
+                             Arm64Local *v) {
+    char r = v->is_long ? 'x' : 'w';
+    if (!v->symbol) {
+        arm64_slot_access(cg, op, reg, v->is_long, v->offset);
+    } else if (v->via_got) {
+        fprintf(cg->output, "\tadrp\tx9, %s@GOTPAGE\n", v->symbol);
+        fprintf(cg->output, "\tldr\tx9, [x9, %s@GOTPAGEOFF]\n", v->symbol);
+        fprintf(cg->output, "\t%s\t%c%d, [x9]\n", op, r, reg);
+    } else {
+        fprintf(cg->output, "\tadrp\tx9, %s@PAGE\n", v->symbol);
+        fprintf(cg->output, "\t%s\t%c%d, [x9, %s@PAGEOFF]\n",
+                op, r, reg, v->symbol);
     }
 }
 
@@ -337,7 +395,7 @@ static int arm64_expr_is_long(CodeGenArm64 *cg, ASTNode *e) {
     case AST_INT_LITERAL:
         return arm64_kind_is_long(e->decl_type);
     case AST_VAR_REF:
-        l = arm64_find_local(cg, e->value);
+        l = arm64_find_var(cg, e->value);
         return l ? l->is_long : 0;
     case AST_BINARY_OP:
         /* Stage 183: comparisons and && || yield int. */
@@ -355,7 +413,7 @@ static int arm64_expr_is_long(CodeGenArm64 *cg, ASTNode *e) {
                arm64_expr_is_long(cg, e->children[2]);
     case AST_ASSIGNMENT:
         if (!e->value && e->children[0]->type != AST_VAR_REF) return 0;
-        l = arm64_find_local(cg, arm64_assign_target(e, &rhs));
+        l = arm64_find_var(cg, arm64_assign_target(e, &rhs));
         return l ? l->is_long : 0;
     case AST_PREFIX_INC_DEC:
     case AST_POSTFIX_INC_DEC:
@@ -529,17 +587,17 @@ static void arm64_inc_dec(CodeGenArm64 *cg, ASTNode *e) {
     char r;
     if (target->type != AST_VAR_REF)
         arm64_unsupported(target, arm64_construct_name(target->type));
-    l = arm64_require_local(cg, target, target->value);
+    l = arm64_require_var(cg, target, target->value);
     r = l->is_long ? 'x' : 'w';
-    arm64_slot_access(cg, "ldr", 0, l->is_long, l->offset);
+    arm64_var_access(cg, "ldr", 0, l);
     if (e->type == AST_PREFIX_INC_DEC) {
         /* Result is the new value. */
         fprintf(cg->output, "\t%s\t%c0, %c0, #1\n", insn, r, r);
-        arm64_slot_access(cg, "str", 0, l->is_long, l->offset);
+        arm64_var_access(cg, "str", 0, l);
     } else {
         /* Result is the old value, left in r0. */
         fprintf(cg->output, "\t%s\t%c1, %c0, #1\n", insn, r, r);
-        arm64_slot_access(cg, "str", 1, l->is_long, l->offset);
+        arm64_var_access(cg, "str", 1, l);
     }
 }
 
@@ -637,8 +695,8 @@ static void arm64_expr(CodeGenArm64 *cg, ASTNode *e) {
                             arm64_kind_is_long(e->decl_type));
         return;
     case AST_VAR_REF:
-        l = arm64_require_local(cg, e, e->value);
-        arm64_slot_access(cg, "ldr", 0, l->is_long, l->offset);
+        l = arm64_require_var(cg, e, e->value);
+        arm64_var_access(cg, "ldr", 0, l);
         return;
     case AST_BINARY_OP:
         arm64_binary(cg, e);
@@ -648,13 +706,13 @@ static void arm64_expr(CodeGenArm64 *cg, ASTNode *e) {
         return;
     case AST_ASSIGNMENT:
         name = arm64_assign_target(e, &rhs);
-        l = arm64_require_local(cg, e, name);
+        l = arm64_require_var(cg, e, name);
         /* Stage 184: same check and message as codegen.c. */
         if (rhs->type == AST_FUNCTION_CALL && rhs->decl_type == TYPE_VOID)
             compile_error("error: cannot use void function result in "
                           "assignment to '%s'\n", l->name);
         arm64_expr_as(cg, rhs, l->is_long);
-        arm64_slot_access(cg, "str", 0, l->is_long, l->offset);
+        arm64_var_access(cg, "str", 0, l);
         return;
     case AST_PREFIX_INC_DEC:
     case AST_POSTFIX_INC_DEC:
@@ -679,21 +737,131 @@ static void arm64_expr(CodeGenArm64 *cg, ASTNode *e) {
 /* Statements                                                          */
 /* ------------------------------------------------------------------ */
 
-static void arm64_declaration(CodeGenArm64 *cg, ASTNode *d) {
-    Arm64Local local;
-    arm64_mark(d);
-    if (d->storage_class & SC_STATIC)
-        arm64_unsupported(d, "static local variable");
-    if (d->storage_class & SC_EXTERN)
-        arm64_unsupported(d, "extern declaration");
+/* Stage 185: reject an object (local, static or file-scope) whose type is
+ * not int/long/long long, or is unsigned. */
+static void arm64_check_object_type(ASTNode *d) {
     if ((d->decl_type != TYPE_INT && !arm64_kind_is_long(d->decl_type)) ||
         d->is_unsigned)
         arm64_unsupported_type(d, d->decl_type, d->is_unsigned, " type");
+}
+
+/* Stage 185: compile-time value of a block-scope static's initializer.
+ * Mirrors eval_const_init in codegen.c (computed in long, same error
+ * messages), except that sizeof (Phase 6) and character literals
+ * (Phase 7) are not supported yet. */
+static long arm64_eval_const_init(ASTNode *node, const char *varname) {
+    const char *op = node->value;
+    long lhs, rhs;
+    switch (node->type) {
+    case AST_INT_LITERAL:
+        if (node->is_unsigned)
+            arm64_unsupported(node, "unsigned integer literal");
+        return strtol(node->value, NULL, 0);
+    case AST_CHAR_LITERAL:
+    case AST_SIZEOF_TYPE:
+        arm64_unsupported(node, arm64_construct_name(node->type));
+        return 0;
+    case AST_UNARY_OP:
+        if (node->child_count != 1) break;
+        lhs = arm64_eval_const_init(node->children[0], varname);
+        if (strcmp(op, "-") == 0) return -lhs;
+        if (strcmp(op, "~") == 0) return ~lhs;
+        if (strcmp(op, "!") == 0) return !lhs;
+        if (strcmp(op, "+") == 0) return lhs;
+        break;
+    case AST_BINARY_OP:
+        if (node->child_count != 2) break;
+        lhs = arm64_eval_const_init(node->children[0], varname);
+        rhs = arm64_eval_const_init(node->children[1], varname);
+        if (strcmp(op, "+") == 0) return lhs + rhs;
+        if (strcmp(op, "-") == 0) return lhs - rhs;
+        if (strcmp(op, "*") == 0) return lhs * rhs;
+        if (strcmp(op, "/") == 0 || strcmp(op, "%") == 0) {
+            if (rhs == 0)
+                compile_error("error: division by zero in initializer for "
+                              "static '%s'\n", varname);
+            return strcmp(op, "/") == 0 ? lhs / rhs : lhs % rhs;
+        }
+        if (strcmp(op, "<<") == 0) return lhs << rhs;
+        if (strcmp(op, ">>") == 0) return lhs >> rhs;
+        if (strcmp(op, "&") == 0)  return lhs & rhs;
+        if (strcmp(op, "^") == 0)  return lhs ^ rhs;
+        if (strcmp(op, "|") == 0)  return lhs | rhs;
+        if (strcmp(op, "<") == 0)  return lhs < rhs;
+        if (strcmp(op, "<=") == 0) return lhs <= rhs;
+        if (strcmp(op, ">") == 0)  return lhs > rhs;
+        if (strcmp(op, ">=") == 0) return lhs >= rhs;
+        if (strcmp(op, "==") == 0) return lhs == rhs;
+        if (strcmp(op, "!=") == 0) return lhs != rhs;
+        if (strcmp(op, "&&") == 0) return (lhs && rhs) ? 1 : 0;
+        if (strcmp(op, "||") == 0) return (lhs || rhs) ? 1 : 0;
+        break;
+    case AST_CONDITIONAL_EXPR:
+        if (node->child_count != 3) break;
+        if (arm64_eval_const_init(node->children[0], varname))
+            return arm64_eval_const_init(node->children[1], varname);
+        return arm64_eval_const_init(node->children[2], varname);
+    default:
+        break;
+    }
+    compile_error("error: initializer for block-scope static '%s' must be a "
+                  "constant expression\n", varname);
+    return 0;
+}
+
+/* Stage 185: record an object with static storage for emission after
+ * the functions.  The statics entry takes ownership of the symbol. */
+static void arm64_add_static(CodeGenArm64 *cg, const char *symbol,
+                             int is_long, int is_global, int is_initialized,
+                             long value) {
+    Arm64Static s;
+    s.symbol = symbol;
+    s.is_long = is_long;
+    s.is_global = is_global;
+    s.is_initialized = is_initialized;
+    s.value = value;
+    vec_push(&cg->statics, &s);
+}
+
+/* Stage 185: block-scope static.  No frame slot and no code: the object
+ * lives at the local symbol _<func>.<name>.<n> and is initialized at
+ * compile time. */
+static void arm64_static_local(CodeGenArm64 *cg, ASTNode *d) {
+    Arm64Local local;
+    char buf[256];
+    long value = 0;
+    snprintf(buf, sizeof(buf), "_%s.%s.%d", cg->func_name, d->value,
+             cg->label_count++);
+    if (d->child_count > 0)
+        value = arm64_eval_const_init(d->children[0], d->value);
+    local.name = d->value;
+    local.is_long = arm64_kind_is_long(d->decl_type);
+    local.offset = 0;
+    local.scope_depth = cg->scope_depth;
+    local.symbol = util_strdup(buf);
+    local.via_got = 0;
+    vec_push(&cg->locals, &local);
+    arm64_add_static(cg, local.symbol, local.is_long, 0, d->child_count > 0,
+                     value);
+}
+
+static void arm64_declaration(CodeGenArm64 *cg, ASTNode *d) {
+    Arm64Local local;
+    arm64_mark(d);
+    if (d->storage_class & SC_EXTERN)
+        arm64_unsupported(d, "extern declaration");
+    arm64_check_object_type(d);
+    if (d->storage_class & SC_STATIC) {
+        arm64_static_local(cg, d);
+        return;
+    }
 
     local.name = d->value;
     local.is_long = arm64_kind_is_long(d->decl_type);
     local.offset = arm64_alloc_slot(&cg->next_offset, local.is_long);
     local.scope_depth = cg->scope_depth;
+    local.symbol = NULL;
+    local.via_got = 0;
     /* The declarator is in scope from the end of the declarator, so it
      * is visible in its own initializer (C99 6.2.1p7). */
     vec_push(&cg->locals, &local);
@@ -1058,6 +1226,8 @@ static void arm64_function(CodeGenArm64 *cg, ASTNode *func, ASTNode *body) {
         local.is_long = arm64_kind_is_long(p->decl_type);
         local.offset = arm64_alloc_slot(&cg->next_offset, local.is_long);
         local.scope_depth = 0;
+        local.symbol = NULL;
+        local.via_got = 0;
         vec_push(&cg->locals, &local);
         if (nparam < 8) {
             arm64_slot_access(cg, "str", nparam, local.is_long, local.offset);
@@ -1081,21 +1251,126 @@ static void arm64_function(CodeGenArm64 *cg, ASTNode *func, ASTNode *body) {
     fprintf(cg->output, "\tret\n");
 }
 
+/* Stage 185: file-scope object declarations, in translation-unit order,
+ * with declaration lists flattened. */
+static void arm64_collect_file_decls(ASTNode *tu, Vec *decls) {
+    int i, j;
+    for (i = 0; i < tu->child_count; i++) {
+        ASTNode *n = tu->children[i];
+        if (n->type == AST_DECLARATION) {
+            vec_push(decls, &n);
+        } else if (n->type == AST_DECL_LIST) {
+            for (j = 0; j < n->child_count; j++)
+                vec_push(decls, &n->children[j]);
+        }
+    }
+}
+
+/* Stage 185: pre-pass over the file-scope objects.  One globals entry per
+ * name (the first declaration fixes its width); repeated declarations are
+ * merged.  A declaration is a definition unless it is extern without an
+ * initializer; `static` on any declaration gives internal linkage.  A
+ * defined object is queued for emission; an extern-only one is reached
+ * through the GOT. */
+static void arm64_file_scope(CodeGenArm64 *cg, ASTNode *tu) {
+    Vec decls;
+    size_t i, j;
+    char buf[256];
+    vec_init(&decls, sizeof(ASTNode *));
+    arm64_collect_file_decls(tu, &decls);
+    for (i = 0; i < decls.len; i++) {
+        ASTNode *d = *(ASTNode **)vec_get(&decls, i);
+        Arm64Local g;
+        arm64_mark(d);
+        arm64_check_object_type(d);
+        if (arm64_find_global(cg, d->value)) continue;
+        snprintf(buf, sizeof(buf), "_%s", d->value);
+        g.name = d->value;
+        g.is_long = arm64_kind_is_long(d->decl_type);
+        g.offset = 0;
+        g.scope_depth = -1;
+        g.symbol = util_strdup(buf);
+        g.via_got = 1;
+        vec_push(&cg->globals, &g);
+    }
+    for (i = 0; i < cg->globals.len; i++) {
+        Arm64Local *g = (Arm64Local *)vec_get(&cg->globals, i);
+        int defined = 0, initialized = 0, is_static = 0;
+        long value = 0;
+        for (j = 0; j < decls.len; j++) {
+            ASTNode *d = *(ASTNode **)vec_get(&decls, j);
+            if (strcmp(d->value, g->name) != 0) continue;
+            if (d->storage_class & SC_STATIC) is_static = 1;
+            if (!(d->storage_class & SC_EXTERN) || d->child_count > 0)
+                defined = 1;
+            if (d->child_count > 0) {
+                ASTNode *init = d->children[0];
+                if (init->type != AST_INT_LITERAL)
+                    arm64_unsupported(init, arm64_construct_name(init->type));
+                value = strtol(init->value, NULL, 0);
+                initialized = 1;
+            }
+        }
+        if (defined) {
+            g->via_got = 0;
+            arm64_add_static(cg, g->symbol, g->is_long, !is_static,
+                             initialized, value);
+        }
+    }
+    vec_free(&decls);
+}
+
+/* Stage 185: emit every object with static storage, after the last
+ * function: initialized ones in __DATA,__data, then zero-fill ones. */
+static void arm64_emit_data(CodeGenArm64 *cg) {
+    size_t i;
+    int pass;
+    for (pass = 1; pass >= 0; pass--) {
+        int section_open = 0;
+        for (i = 0; i < cg->statics.len; i++) {
+            Arm64Static *s = (Arm64Static *)vec_get(&cg->statics, i);
+            int size = s->is_long ? 8 : 4;
+            int align = s->is_long ? 3 : 2;
+            if (s->is_initialized != pass) continue;
+            if (pass == 1 && !section_open) {
+                fprintf(cg->output, "\t.section\t__DATA,__data\n");
+                section_open = 1;
+            }
+            if (s->is_global)
+                fprintf(cg->output, "\t.globl\t%s\n", s->symbol);
+            if (pass == 0) {
+                fprintf(cg->output, ".zerofill __DATA,__bss,%s,%d,%d\n",
+                        s->symbol, size, align);
+            } else if (s->is_long) {
+                fprintf(cg->output, "\t.p2align\t%d\n%s:\n\t.quad\t%ld\n",
+                        align, s->symbol, s->value);
+            } else {
+                /* An int keeps the low 32 bits, as a signed value. */
+                long v = s->value & 0xFFFFFFFFL;
+                if (v > 0x7FFFFFFFL) v -= 0x100000000L;
+                fprintf(cg->output, "\t.p2align\t%d\n%s:\n\t.long\t%ld\n",
+                        align, s->symbol, v);
+            }
+        }
+    }
+}
+
 void codegen_arm64_translation_unit(CodeGenArm64 *cg, ASTNode *tu) {
     int i;
     cg->tu = tu;
     fprintf(cg->output, "\t.section\t__TEXT,__text,regular,pure_instructions\n");
+    arm64_file_scope(cg, tu);
     for (i = 0; i < tu->child_count; i++) {
         ASTNode *n = tu->children[i];
         ASTNode *body;
-        if (n->type == AST_TYPEDEF_DECL) continue;
-        if (n->type != AST_FUNCTION_DECL) {
-            arm64_unsupported(n, n->type == AST_DECLARATION
-                                 ? "global variable"
-                                 : arm64_construct_name(n->type));
-        }
+        if (n->type == AST_TYPEDEF_DECL || n->type == AST_DECLARATION ||
+            n->type == AST_DECL_LIST)
+            continue;
+        if (n->type != AST_FUNCTION_DECL)
+            arm64_unsupported(n, arm64_construct_name(n->type));
         body = arm64_function_body(n);
         if (!body) continue;   /* prototype */
         arm64_function(cg, n, body);
     }
+    arm64_emit_data(cg);
 }
