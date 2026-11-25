@@ -120,7 +120,7 @@ progressive ARM64 test enablement.
 | 2    | Manifest-listed `arithmetic/`, `assignment/`, `expressions/` files (68 entries) |
 | 3    | Phase ≤3 files from all of `test/valid` (366 entries; see Stage 183 spec) |
 | 4    | Phase-4 files from all of `test/valid` (65 entries; see Stage 184 spec) |
-| 5    | `strings/`, global `declarations/`                                   |
+| 5    | Phase-5 files from all of `test/valid` (60 entries; see Stage 185 spec) |
 | 6    | `pointers/`, `arrays/`, `structs/`                                   |
 | 7    | `chars/`, `casting/`, `bitwise/`                                     |
 | 8    | `floating_point/`                                                    |
@@ -341,31 +341,54 @@ Phase 6 by Stage 184.)
 
 ---
 
-## Phase 5 — Global Variables and String Literals
+## Phase 5 — Global Variables and Static Locals
 
-**Goal:** Compile global variable reads/writes and string literal emission.
+**Goal:** Compile file-scope objects and block-scope statics: reads, writes and
+`++`/`--`. (String literals moved to Phase 6 by Stage 185.)
 
-Mach-O has no RIP-relative `[rel symbol]` syntax. All global symbol references use a
-two-instruction page-relative sequence:
+Mach-O has no RIP-relative `[rel symbol]` syntax. A symbol is reached with a
+page-relative pair. The load or store folds the page offset in, and the address
+itself is formed with `add` only when it is needed (Phase 6):
 
 ```
-adrp x0, _varname@PAGE          ; load page address into x0
-add  x0, x0, _varname@PAGEOFF   ; add page offset
-ldr  x1, [x0]                   ; load from that address (or omit add for address-of)
+adrp x9, _varname@PAGE              ; page address
+ldr  w0, [x9, _varname@PAGEOFF]     ; or str; x0 for long
 ```
 
-This two-instruction pair replaces every `[rel symbol]` and `lea rax, [rel symbol]`
-in the existing x86-64 backend.
+An object that is only declared `extern` (defined in another object or a dylib)
+goes through the GOT:
+
+```
+adrp x9, _varname@GOTPAGE
+ldr  x9, [x9, _varname@GOTPAGEOFF]  ; address of the object
+ldr  w0, [x9]
+```
 
 ### Data layout
 
-| Data                 | Mach-O directive                                     |
-|----------------------|------------------------------------------------------|
-| Initialized globals  | `.data` section with `.quad`/`.long`/`.short`/`.byte`|
-| Uninitialized globals| `.comm _varname, size, align`                        |
-| String literals      | `.section __TEXT,__cstring,cstring_literals` + `.asciz` |
+| Data                     | Mach-O directive                                          |
+|--------------------------|-----------------------------------------------------------|
+| Initialized objects      | `.section __DATA,__data`, `.p2align`, `.long`/`.quad`     |
+| Uninitialized objects    | `.zerofill __DATA,__bss,_x,size,align` (clang's `-fno-common` default, not `.comm`) |
+| Block-scope statics      | Local symbol `_<func>.<name>.<n>`, same sections          |
 
-**Tests unlocked:** `ARM64_TIER=5` — `strings/`, global `declarations/`.
+**Tests unlocked:** `ARM64_TIER=5` — global and static `declarations/`.
+
+**Stage 185 scope (see `docs/stages/ClaudeC99-spec-stage-185-arm64-globals-static-locals.md`):**
+- File-scope `int`/`long`/`long long` objects: initialized, tentative, `static`,
+  `extern` and declaration lists. A pre-pass merges repeated declarations of one
+  name. Block-scope statics take constant-expression initializers, evaluated like
+  the x86 `eval_const_init`, with the same error messages. All data is emitted
+  after the last function, and `extern`-only objects use the GOT.
+- **String literals move to Phase 6.** A string literal is a `char` array that
+  decays to a pointer, and no test uses one without pointers (Phase 6) or `char`
+  (Phase 7). Of the 741 tests left after tier 5, 92 use string literals: 3 in
+  Phase 6, 72 in Phase 7 and 17 in Phase 9.
+- Tier 5 is drawn from all of `test/valid`: 52 tests whose only blocker is
+  Phase 5, 4 Phase-4 tests that the Stage 184 analysis missed (three are `static`
+  functions), and 4 new tests, for 60 entries and 564 tests in scope.
+- Planning found a pre-existing **x86** bug: `++`/`--` on a `long` computes in 32
+  bits (`add eax, 1` then `movsxd`). See the open items.
 
 ---
 
@@ -381,6 +404,9 @@ and indirect calls through function pointers (moved here from Phase 4 by Stage 1
   for structs in memory on ARM64)
 - Indirect call: function address via `adrp`/`add` (`_f@PAGE`/`_f@PAGEOFF`), then
   `blr x<n>`
+- String literals (moved here from Phase 5 by Stage 185):
+  `.section __TEXT,__cstring,cstring_literals` plus `.asciz`, with the address
+  loaded by `adrp`/`add`
 
 **Tests unlocked:** `ARM64_TIER=6` — `pointers/`, `arrays/`, `structs/`.
 
@@ -469,14 +495,14 @@ spec and implementation are committed.
 | 2     | 182   | Arithmetic, local variables                          | Tier 2 — arithmetic/assignment/expressions    | [x]  |
 | 3     | 183   | Control flow                                         | Tier 3 — comparisons/control_flow             | [x]  |
 | 4     | 184   | Functions and calls                                  | Tier 4 — functions                            | [x]  |
-| 5     | 185   | Globals, string literals                             | Tier 5 — strings/declarations                 | [ ]  |
-| 6     | 186   | Pointers, arrays, structs                            | Tier 6 — pointers/arrays/structs              | [ ]  |
+| 5     | 185   | Globals, static locals                               | Tier 5 — declarations                         | [ ]  |
+| 6     | 186   | Pointers, arrays, structs, string literals           | Tier 6 — pointers/arrays/structs/strings      | [ ]  |
 | 7     | 187   | Type-width loads, sign extension                     | Tier 7 — chars/casting/bitwise                | [ ]  |
 | 8     | 188   | Float and double                                     | Tier 8 — floating_point                       | [ ]  |
 | 9     | 189   | Variadic functions, printf                           | Tier 9 — varargs/stdlib                       | [ ]  |
 | 10    | 190   | Full test suite + ARM64 self-host                    | Tier 10 — complete                            | [ ]  |
 
-**Next up:** Phase 5 (stage 185) — globals and string literals.
+**Next up:** Phase 5 (stage 185) — globals and static locals (spec written).
 
 ### Open items (as of Stage 184)
 
@@ -499,6 +525,10 @@ spec and implementation are committed.
   function node as unsigned, so the ARM64 backend cannot reject `unsigned` return types.
   This is harmless for now, because the int → long conversion is a sign extension either
   way. It needs a parser field by Phase 7.
+- **x86 `long` `++`/`--`** (found while planning Stage 185): on a `long` local,
+  static or global, `++`/`--` computes in 32 bits, so `long v = 5000000000L; v++;`
+  is wrong. ARM64 is correct. To be written up as defect 3; until it is fixed,
+  target-neutral tests avoid `++`/`--` on `long` values outside the 32-bit range.
 - **x86 defect 2** (found while planning Stage 183): 64-bit `case` values outside the
   imm32 range and mixed-width `?:` sign extension. See `docs/defects/`.
 - **ARM64 frame limit.** Frames above 4095 bytes (the `sub sp, sp, #imm` range) are
