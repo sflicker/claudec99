@@ -1279,7 +1279,10 @@ static void arm64_file_scope(CodeGenArm64 *cg, ASTNode *tu) {
     vec_init(&decls, sizeof(ASTNode *));
     arm64_collect_file_decls(tu, &decls);
     for (i = 0; i < decls.len; i++) {
-        ASTNode *d = *(ASTNode **)vec_get(&decls, i);
+        /* No (ASTNode **) cast: ClaudeC99 cannot parse a cast to a
+         * typedef-name pointer-to-pointer, so rely on void * conversion. */
+        ASTNode **pd = vec_get(&decls, i);
+        ASTNode *d = *pd;
         Arm64Local g;
         arm64_mark(d);
         arm64_check_object_type(d);
@@ -1298,7 +1301,8 @@ static void arm64_file_scope(CodeGenArm64 *cg, ASTNode *tu) {
         int defined = 0, initialized = 0, is_static = 0;
         long value = 0;
         for (j = 0; j < decls.len; j++) {
-            ASTNode *d = *(ASTNode **)vec_get(&decls, j);
+            ASTNode **pd = vec_get(&decls, j);
+            ASTNode *d = *pd;
             if (strcmp(d->value, g->name) != 0) continue;
             if (d->storage_class & SC_STATIC) is_static = 1;
             if (!(d->storage_class & SC_EXTERN) || d->child_count > 0)
