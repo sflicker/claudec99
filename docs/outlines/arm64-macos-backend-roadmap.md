@@ -341,7 +341,7 @@ Phase 6 by Stage 184.)
 
 ---
 
-## Phase 5 — Global Variables and Static Locals
+## Phase 5 — Global Variables and Static Locals ✅ Stage 185
 
 **Goal:** Compile file-scope objects and block-scope statics: reads, writes and
 `++`/`--`. (String literals moved to Phase 6 by Stage 185.)
@@ -389,6 +389,24 @@ ldr  w0, [x9]
   functions), and 4 new tests, for 60 entries and 564 tests in scope.
 - Planning found a pre-existing **x86** bug: `++`/`--` on a `long` computes in 32
   bits (`add eax, 1` then `movsxd`). See the open items.
+- Result: `Arm64Local` gains `symbol` (NULL for a frame slot) and `via_got`, and
+  `CodeGenArm64` gains `globals` (one `Arm64Local` per file-scope object) and
+  `statics` (`Arm64Static` records, emitted after the last function: initialized
+  objects first, then `.zerofill`). Lookup tries locals and parameters first, then
+  globals, so a parameter or local shadows a global. One access helper emits the
+  frame-slot, `@PAGE`/`@PAGEOFF` or GOT sequence for reads, assignment, compound
+  assignment and `++`/`--`. The Stage 182 `global variable` and `static local
+  variable` rejections are gone. All 60 tier-5 entries pass; none were removed
+  under the unexpected-failure rule. `TARGET=arm64-macos ARM64_TIER=5` passes
+  564/564 natively (564 of 1305 in scope), and tiers 4, 3, 2 and 1 still pass
+  504/504, 439/439, 73/73 and 5/5. The default macOS suite passes 2182/2182. Only
+  `src/codegen_arm64.c` changed among the code generators.
+- The first self-host run failed at C0→C1: ClaudeC99 cannot parse a cast to a
+  typedef name followed by `**` (`(ASTNode **)`). The new code was changed to rely
+  on implicit `void *` conversion instead (`7403a55`); the parser gap is an open
+  item. The second run passed, and the self-hosted C2 also passes tier 5 at
+  564/564. Linux-target `.asm` from the Stage 185 C2 is byte-identical to the Stage
+  184 C2's, apart from `__DATE__`/`__TIME__` and the 4 new tests.
 
 ---
 
@@ -495,20 +513,26 @@ spec and implementation are committed.
 | 2     | 182   | Arithmetic, local variables                          | Tier 2 — arithmetic/assignment/expressions    | [x]  |
 | 3     | 183   | Control flow                                         | Tier 3 — comparisons/control_flow             | [x]  |
 | 4     | 184   | Functions and calls                                  | Tier 4 — functions                            | [x]  |
-| 5     | 185   | Globals, static locals                               | Tier 5 — declarations                         | [ ]  |
+| 5     | 185   | Globals, static locals                               | Tier 5 — declarations                         | [x]  |
 | 6     | 186   | Pointers, arrays, structs, string literals           | Tier 6 — pointers/arrays/structs/strings      | [ ]  |
 | 7     | 187   | Type-width loads, sign extension                     | Tier 7 — chars/casting/bitwise                | [ ]  |
 | 8     | 188   | Float and double                                     | Tier 8 — floating_point                       | [ ]  |
 | 9     | 189   | Variadic functions, printf                           | Tier 9 — varargs/stdlib                       | [ ]  |
 | 10    | 190   | Full test suite + ARM64 self-host                    | Tier 10 — complete                            | [ ]  |
 
-**Next up:** Phase 5 (stage 185) — globals and static locals (spec written).
+**Next up:** Phase 6 (stage 186) — pointers, arrays, structs and string literals (spec not yet written).
 
-### Open items (as of Stage 184)
+### Open items (as of Stage 185)
 
-- **Linux self-host pending.** Stages 180–184 were self-hosted on macOS ARM64 only.
-  For stages 180–182 and 184, Linux-target `.asm` was verified byte-identical to the
-  previous stage instead. That check was skipped for Stage 183.
+- **Linux self-host pending.** Stages 180–185 were self-hosted on macOS ARM64 only.
+  For stages 180–182, 184 and 185, Linux-target `.asm` was verified byte-identical to
+  the previous stage instead. That check was skipped for Stage 183.
+- **Typedef pointer-to-pointer casts don't parse.** ClaudeC99 rejects a cast such as
+  `(ASTNode **)x` with `expected expression, got ')'`, while `(const char **)x`
+  works. Found by the Stage 185 self-host; compiler sources avoid the form until the
+  parser is fixed.
+- **Duplicate test names.** `test_sizeof_int__4.c` exists in both `misc/` and
+  `expressions/`, so a flat per-name `.asm` comparison directory keeps only one.
 - **Host-dependent x86 output.** An AppleClang-built compiler emits `mov eax, -1` for
   `test_enum_const_expr_complement__0`, where a self-hosted one emits the equivalent
   `mov eax, 4294967295`. `.asm` comparisons must use compilers built the same way.
