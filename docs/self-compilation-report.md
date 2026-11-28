@@ -1,5 +1,61 @@
 # Self-Compilation Diagnostic Report
 
+## Issues found during stage 185 self-hosting test
+
+One issue, found by the bootstrap and fixed:
+
+- **C0 → C1 failed on a typedef-name pointer-to-pointer cast.** The new
+  file-scope pre-pass in `src/codegen_arm64.c` read declarations with
+  `*(ASTNode **)vec_get(&decls, i)`. C0 built and passed all 2182
+  portable tests (checkpoint commit `deaa980`), but C0 then rejected
+  `src/codegen_arm64.c` with
+  `codegen_arm64.c:1282:56: error: expected expression, got ')'`.
+  ClaudeC99 cannot parse a cast to a typedef name followed by `**`, while a
+  cast such as `(const char **)` parses fine. The fix (`7403a55`) drops
+  the cast and relies on implicit `void *` conversion
+  (`ASTNode **pd = vec_get(&decls, i); ASTNode *d = *pd;`) at both sites.
+  ARM64 tier 5 was re-verified (564/564) before re-running the bootstrap.
+  The parser limitation itself is still open.
+
+The second run self-compiled cleanly. The self-hosted C2 (x86_64 Mach-O
+under Rosetta 2) drove the native ARM64 tier runs:
+`TARGET=arm64-macos ARM64_TIER=5` gives 564 tests in scope, 564/564
+passing natively. The same harmless `ld` warnings as stages 180–184
+(`pointer not aligned`, `no platform load command`) appear when linking
+C1/C2.
+
+Linux-target `.asm` for all test sources was compared against the stage
+184 baseline produced by the stage 184 C2. With the stage 185 C2, the
+output is byte-identical except for the `__DATE__`/`__TIME__` strings in
+`test_predefined_macro_date__0` and `test_predefined_macro_time__0`. The
+4 new stage 185 tests are additions. `test_sizeof_int__4` also showed a
+difference, but that name is shared by `test/valid/misc/` and
+`test/valid/expressions/`, so the flat output directory keeps whichever
+was compiled last. Compiled separately, the `misc/` file matches the
+baseline exactly.
+
+The Linux x86-64 self-host remains **pending** (not runnable from this
+host).
+
+## Result (stage 185, macOS ARM64 host)
+
+**Date:** 2026-11-28
+**Method:** `./build.sh --mode=self-host` (macOS ARM64; C1/C2 via Rosetta 2)
+
+| Step | Binary | Version | BuiltBy | Tests |
+|------|--------|---------|---------|-------|
+| C0 | `build/ccompiler-c0` (arm64) | `00.03.01850000.01349` | `AppleClang_21_0_0_21000101` | 2182 portable |
+| C1 | `build/ccompiler-c1` (x86_64 Mach-O) | `00.03.01850000.01350` | `ClaudeC99_v00_03_01850000_01349` | 2182 portable |
+| C2 | `build/ccompiler-c2` (x86_64 Mach-O) | `00.03.01850000.01351` | `ClaudeC99_v00_03_01850000_01350` | 2182 portable |
+
+Native ARM64 tier runs (`TARGET=arm64-macos`, C2): `ARM64_TIER=1` 5/5,
+`ARM64_TIER=2` 73/73, `ARM64_TIER=3` 439/439, `ARM64_TIER=4` 504/504,
+`ARM64_TIER=5` 564/564.
+System-include, optional-library, and build-tool suites are Linux-only and
+were not run.
+
+---
+
 ## Issues found during stage 184 self-hosting test
 
 None. The expanded ARM64 backend `src/codegen_arm64.c` (parameter slots
