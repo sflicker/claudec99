@@ -2663,6 +2663,26 @@ TODO items completed this stage:
 
 ---
 
+## Stage 185 - ARM64 Globals and Static Locals (Phase 5)
+
+- [x] `include/codegen_arm64.h` / `src/codegen_arm64.c`: `Arm64Local` gains `symbol` and `via_got`; `CodeGenArm64` gains `Vec globals` and `Vec statics`; new `Arm64Static` {symbol, is_long, is_global, is_initialized, value}. `arm64_find_var` searches locals and parameters first, then globals.
+- [x] File scope: a pre-pass merges all file-scope declarations of a name (defined if any is non-extern or has an initializer; `static` on any declaration suppresses `.globl`). Extern-only objects are reached through the GOT (`adrp`/`@GOTPAGE`, `@GOTPAGEOFF`).
+- [x] Block-scope `static` locals: no frame slot; symbol `_<func>.<name>.<n>`; constant-expression initializers evaluated at compile time by `arm64_eval_const_init` (mirrors the x86 evaluator). Errors: `initializer for block-scope static '<x>' must be a constant expression`, `division by zero in initializer for static '<x>'`.
+- [x] Emission (Mach-O, Apple asm): initialized objects in `.section __DATA,__data` (`.long`/`.quad`, `.p2align 2|3`); uninitialized objects via `.zerofill __DATA,__bss`. Access through `adrp x9, _x@PAGE` with `ldr`/`str [x9, _x@PAGEOFF]`.
+- [x] Removed the Stage 182 rejections for `global variable` and `static local variable`. Unsupported object types still rejected with `arm64-macos: <kind> type not yet supported`. No tokenizer, parser, AST, or grammar changes; x86 targets unchanged.
+- [x] `src/version.c`: `VERSION_STAGE` set to `01850000`.
+- [x] `test/valid/arm64_tiers.txt`: `# Tier 5 — Phase 5 (stage 185)` section, 60 entries (52 Phase-5 programs, 4 missed Phase-4 programs, 4 new). No entries removed.
+- [x] New tests: `test/valid/declarations/test_global_long_compound_assign__1.c`, `test/valid/declarations/test_static_local_long_const_init__1.c`, `test/valid/declarations/test_extern_libc_global__1.c`, `test/valid/functions/test_param_shadows_global__8.c`.
+- [x] Verification: native ARM64 `TARGET=arm64-macos ARM64_TIER=5` 564 of 1305 in scope, 564/564 pass; `ARM64_TIER=4` 504/504; `ARM64_TIER=3` 439/439; `ARM64_TIER=2` 73/73; `ARM64_TIER=1` 5/5. Portable 2182/2182 (249 unit, 1305 valid, 261 invalid, 196 integration, 50 print-AST, 100 print-tokens, 21 print-asm). `test_arm64_skeleton_asm` still passes. Linux-target `.asm` byte-identical to Stage 184 except `__DATE__`/`__TIME__` and the 4 new tests.
+- [x] Self-host on macOS ARM64: C0 `.01349`, C1 `.01350`, C2 `.01351`; each stage 2182/2182. Parser limitation found during bootstrap (cast to typedef-name pointer-to-pointer, `*(ASTNode **)vec_get(...)`) worked around in `7403a55`; the parser limitation remains open.
+- [ ] Self-host on Linux x86-64 not run (pending).
+- [ ] Follow-ups: string literals (Phase 6); pointers, arrays, structs, indirect calls (Phase 6); unsigned and narrow types (Phase 7); floating point (Phase 8); variadic calls (Phase 9); x86 defect: `++`/`--` on `long` variables computes in 32 bits (pre-existing, not fixed here); parser cast to typedef-name pointer-to-pointer.
+
+TODO items completed this stage:
+- No existing TODO items completed (Phase 5 roadmap item; see `docs/outlines/arm64-macos-backend-roadmap.md`)
+
+---
+
 ## TODO
 
 ### Preprocessor

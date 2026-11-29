@@ -249,6 +249,10 @@ int main() {
 
 ## What the compiler currently supports
 
+Through Stage 185 (ARM64 globals and static locals):
+
+> Stage 185 extends the experimental `arm64-macos` backend (Phase 5 of the ARM64/macOS roadmap) with static storage. Supported: file-scope `int`, `long`, and `long long` objects, with or without an initializer, tentative definitions, `static` (internal linkage), and `extern` declarations; block-scope `static` locals with constant-expression initializers evaluated at compile time; reads, assignments, compound assignment, and `++`/`--` on these objects; parameters and locals shadowing globals; and `extern` objects defined outside the translation unit (such as libc's `optind`), reached through the GOT. Everything from Stage 184 remains supported. String literals, pointers, arrays, structs, unsigned and narrow types, floating point, and variadic calls remain rejected with `arm64-macos: <construct> not yet supported`. Native tier-5 run: 564 of 1305 tests in scope, 564/564 pass; tier 4 remains 504/504, tier 3 439/439, tier 2 73/73, and tier 1 5/5. Portable suite: 2182/2182 on macOS (249 unit, 1305 valid, 261 invalid, 196 integration, 50 print-AST, 100 print-tokens, 21 print-asm). The C0→C1→C2 self-host passes on macOS ARM64. No tokenizer, parser, AST, or grammar changes.
+
 Through Stage 184 (ARM64 functions and calls):
 
 > Stage 184 extends the experimental `arm64-macos` backend (Phase 4 of the ARM64/macOS roadmap) with functions and calls. Supported: `int`, `long`, and `long long` parameters (including parameters beyond the eighth, placed on the stack with Apple's natural-size packing), direct calls by name to functions in the translation unit and to external functions, arguments converted to the callee's parameter types, `void` functions and `return;`, and block-scope function declarations. Everything from Stage 183 remains supported. Variadic calls, pointer and aggregate parameters and indirect calls, globals, unsigned and narrow types, and floating point remain rejected with `arm64-macos: <construct> not yet supported`. Native tier-4 run: 504 of 1301 tests in scope, 504/504 pass; tier 3 remains 439/439, tier 2 73/73, and tier 1 5/5. Portable suite: 2178/2178 on macOS (249 unit, 1301 valid, 261 invalid, 196 integration, 50 print-AST, 100 print-tokens, 21 print-asm). The C0→C1→C2 self-host passes on macOS ARM64. No tokenizer, parser, AST, or grammar changes.
@@ -932,7 +936,7 @@ Run everything from the project root after building:
 ./test/run_all_tests.sh
 ```
 
-The runner aggregates per-suite results and prints a `Portable: P passed, F failed, T total` line. On Linux x86_64 it also runs `test/integration/run_tests_sysinclude.sh` (system-include suite) and `test/integration_sysinclude/run_tests.sh` (optional-library suite). As of stage 174 all 2074 portable tests pass (1286 valid, 261 invalid, 191 integration, 50 print-AST, 100 print-tokens, 21 print-asm; 165 unit); the system-include suite passes 191/191; the optional-library suite passes 2/2 (test_sdl2_init, test_zlib_compress).
+The runner aggregates per-suite results and prints a `Portable: P passed, F failed, T total` line. On Linux x86_64 it also runs `test/integration/run_tests_sysinclude.sh` (system-include suite) and `test/integration_sysinclude/run_tests.sh` (optional-library suite). As of stage 185 all 2182 portable tests pass (1305 valid, 261 invalid, 196 integration, 50 print-AST, 100 print-tokens, 21 print-asm; 249 unit). As of stage 174 (last Linux run), the system-include suite passes 191/191 and the optional-library suite passes 2/2 (test_sdl2_init, test_zlib_compress).
 
 Individual suites can be run directly, e.g. `./test/valid/run_tests.sh`. Test runners honor a `TARGET=<target>` environment variable, and `test/lib/platform.sh` is the shared runner config. `TARGET=arm64-macos` runs only the `test/valid` tests in scope for `ARM64_TIER` (manifest `test/valid/arm64_tiers.txt`, default tier 1).
 

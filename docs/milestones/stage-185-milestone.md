@@ -1,0 +1,13 @@
+# Milestone Summary
+
+## Stage 185: ARM64 Globals and Static Locals (Phase 5) - Complete
+
+stage-185 extends the experimental native ARM64 backend (`--target=arm64-macos`) from stack-only storage to static storage: file-scope and block-scope `int`, `long`, and `long long` objects.
+
+- Tokenizer: No changes.
+- Grammar/Parser: No changes (`docs/grammar.md` unchanged).
+- AST/Semantics: No changes. The backend consumes the existing AST. The Stage 182 rejections for `global variable` and `static local variable` are removed. Still rejected with `arm64-macos: <construct> not yet supported`: string literals, pointers, arrays, structs, unions, unsigned and narrow types, floating point, and variadic calls.
+- Codegen: `CodeGenArm64` (`include/codegen_arm64.h`, `src/codegen_arm64.c`) gains file-scope objects (defined, initialized, tentative, `static`, and `extern`, merged by a pre-pass), block-scope `static` locals with compile-time constant initializers (local symbols `_<func>.<name>.<n>`), Mach-O `__DATA,__data` and `.zerofill __DATA,__bss` emission, and access through `adrp`/`@PAGEOFF` or, for extern-only objects, the GOT. Parameters and locals shadow globals. x86 targets are unchanged.
+- Tests: 4 new valid tests (`declarations/test_global_long_compound_assign__1`, `declarations/test_static_local_long_const_init__1`, `declarations/test_extern_libc_global__1`, `functions/test_param_shadows_global__8`). The ARM64 manifest gains a tier-5 section of 60 entries (52 Phase-5 programs, 4 missed Phase-4 programs, 4 new). No manifest entries were removed. Native ARM64 tier 5: 564 of 1305 in scope, 564/564 pass; tier 4 504/504; tier 3 439/439; tier 2 73/73; tier 1 5/5. Full portable suite 2182/2182 pass (249 unit, 1305 valid, 261 invalid, 196 integration, 50 print-AST, 100 print-tokens, 21 print-asm).
+- Docs: `VERSION_STAGE` set to `01850000`; README gains a Through Stage 185 entry and updated test totals; checklist gains a Stage 185 section; kickoff and self-compilation report updated.
+- Notes: macOS ARM64 self-host C0→C1→C2 passes (each 2182/2182). The first bootstrap failed on a parser limitation: a cast to a typedef-name pointer-to-pointer (`*(ASTNode **)vec_get(...)`) is rejected, so the source uses an implicit `void *` conversion instead (`7403a55`). The parser limitation remains open. Linux-target `.asm` is byte-identical to Stage 184 except `__DATE__`/`__TIME__` strings and the 4 new tests. Linux x86-64 self-host is pending. Open x86 defect (not fixed here): `++`/`--` on a `long` computes in 32 bits; the ARM64 backend is correct, and the new long test avoids `++`/`--`.
