@@ -533,9 +533,10 @@ spec and implementation are committed.
   parser is fixed.
 - **Duplicate test names.** `test_sizeof_int__4.c` exists in both `misc/` and
   `expressions/`, so a flat per-name `.asm` comparison directory keeps only one.
-- **Host-dependent x86 output.** An AppleClang-built compiler emits `mov eax, -1` for
-  `test_enum_const_expr_complement__0`, where a self-hosted one emits the equivalent
-  `mov eax, 4294967295`. `.asm` comparisons must use compilers built the same way.
+- **Host-dependent x86 output — resolved.** Self-hosted compilers used to emit
+  `mov eax, 4294967295` for `test_enum_const_expr_complement__0` where an
+  AppleClang-built one emits `mov eax, -1`. After the defect 2/3 fixes the 185.01
+  self-hosted C2 matches C0, so this was a self-miscompilation, not a host effect.
 - **Skeleton-test probe.** `test_arm64_skeleton_asm` checks the "not yet supported"
   path with a `double` local. Move it to a still-rejected construct (e.g. varargs)
   when Phase 8 lands.

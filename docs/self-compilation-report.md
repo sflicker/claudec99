@@ -1,5 +1,47 @@
 # Self-Compilation Diagnostic Report
 
+## Issues found during stage 185.01 self-hosting test (x86 defects 2 and 3)
+
+None. The x86 fixes for defects 2 and 3 in `src/codegen.c` (64-bit `case`
+values, mixed-width `?:` sign extension, `long` `++`/`--`) self-compiled on
+the first attempt. The same harmless `ld` warnings as earlier stages appear
+when linking C1/C2.
+
+Linux-target `.asm` from the stage 185.01 C2 was compared against the stage
+185 C2's. Differences:
+
+- `test_long_prefix_dec__41`: `sub eax, 1` + `movsxd` becomes `sub rax, 1`
+  (defect 3 fix, intended).
+- The 4 new defect tests are additions; `__DATE__`/`__TIME__` strings differ.
+- `test_enum_const_expr_complement__0`: the self-hosted C2 now emits
+  `mov eax, -1`, matching the AppleClang-built C0 byte for byte. Earlier
+  self-hosted compilers emitted `mov eax, 4294967295`. This "host-dependent
+  output" was really ClaudeC99 miscompiling its own source through one of
+  the fixed bugs, so it is gone: same-kind compilers are no longer needed
+  for `.asm` comparisons of this test.
+
+The Linux x86-64 self-host remains **pending** (not runnable from this
+host).
+
+## Result (stage 185.01, macOS ARM64 host)
+
+**Date:** 2026-11-29
+**Method:** `./build.sh --mode=self-host` (macOS ARM64; C1/C2 via Rosetta 2)
+
+| Step | Binary | Version | BuiltBy | Tests |
+|------|--------|---------|---------|-------|
+| C0 | `build/ccompiler-c0` (arm64) | `00.03.01850100.01355` | `AppleClang_21_0_0_21000101` | 2186 portable |
+| C1 | `build/ccompiler-c1` (x86_64 Mach-O) | `00.03.01850100.01356` | `ClaudeC99_v00_03_01850100_01355` | 2186 portable |
+| C2 | `build/ccompiler-c2` (x86_64 Mach-O) | `00.03.01850100.01357` | `ClaudeC99_v00_03_01850100_01356` | 2186 portable |
+
+Native ARM64 tier runs (`TARGET=arm64-macos`, C2): `ARM64_TIER=1` 5/5,
+`ARM64_TIER=2` 73/73, `ARM64_TIER=3` 441/441, `ARM64_TIER=4` 506/506,
+`ARM64_TIER=5` 567/567.
+System-include, optional-library, and build-tool suites are Linux-only and
+were not run.
+
+---
+
 ## Issues found during stage 185 self-hosting test
 
 One issue, found by the bootstrap and fixed:
