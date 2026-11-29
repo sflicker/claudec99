@@ -121,15 +121,16 @@ progressive ARM64 test enablement.
 | 3    | Phase ≤3 files from all of `test/valid` (366 entries; see Stage 183 spec) |
 | 4    | Phase-4 files from all of `test/valid` (65 entries; see Stage 184 spec) |
 | 5    | Phase-5 files from all of `test/valid` (60 entries; see Stage 185 spec) |
-| 6    | `pointers/`, `arrays/`, `structs/`                                   |
-| 7    | `chars/`, `casting/`, `bitwise/`                                     |
-| 8    | `floating_point/`                                                    |
-| 9    | `varargs/`, `stdlib/`                                                |
-| 10   | `enums/`, `typedefs/`, `unions/`, `misc/`, `preprocessor/`, full `integration/` |
+| 6    | Phase-6a files from all of `test/valid` (209 entries; see Stage 186 spec) |
+| 7    | Phase 6b: structs, unions, function pointers, string literals        |
+| 8    | `chars/`, `casting/`, `bitwise/`                                     |
+| 9    | `floating_point/`                                                    |
+| 10   | `varargs/`, `stdlib/`                                                |
+| 11   | `enums/`, `typedefs/`, `unions/`, `misc/`, `preprocessor/`, full `integration/` |
 
 Since Stage 181 this mapping is enforced by the manifest `test/valid/arm64_tiers.txt`
 (`<tier> <file-or-dir>` lines). Each phase adds its tier's entries as it lands. Under
-`TARGET=arm64-macos` the `integration/` suite is skipped entirely until tier 10.
+`TARGET=arm64-macos` the `integration/` suite is skipped entirely until tier 11.
 
 ---
 
@@ -410,23 +411,72 @@ ldr  w0, [x9]
 
 ---
 
-## Phase 6 — Pointers, Arrays, and Structs
+## Phase 6a — Pointers and Arrays (Stage 186)
 
-**Goal:** Compile address-of, pointer dereference, array indexing, struct member access,
-and indirect calls through function pointers (moved here from Phase 4 by Stage 184).
+**Goal:** Compile pointer and array objects (locals, parameters, return values,
+globals, statics), `&`, `*` and `[]`, pointer arithmetic, difference and
+comparison, `++`/`--` on pointers, multi-dimensional arrays with initializer lists,
+array-to-pointer decay, `sizeof`, and address constants in static initializers.
 
-- Address-of local variable: `add x0, x29, #-offset`
-- Pointer dereference: `ldr x0, [x0]`
-- Indexed array access: `ldr x0, [x1, x2, lsl #3]` (scale by element size using `lsl`)
-- Struct member access: fixed positive offsets, same layout as x86-64 (no ABI difference
-  for structs in memory on ARM64)
+An expression's value stays in `w0` (int) or `x0` (long, pointer); an array used as
+a value leaves its address in `x0`. `arm64_addr` computes an lvalue's address:
+
+| Lvalue | Code |
+|--------|------|
+| Frame-slot variable | `sub x0, x29, #off` |
+| Symbol in this file | `adrp x0, _x@PAGE` then `add x0, x0, _x@PAGEOFF` |
+| `extern`-only symbol | `adrp x0, _x@GOTPAGE` then `ldr x0, [x0, _x@GOTPAGEOFF]` |
+| `*p` | the value of `p` |
+| `a[i]` | `decay(a)` pushed; index evaluated (`sxtw x0, w0` if `int`), scaled; popped into `x1`; `add x0, x1, x0` |
+
+Scaling by `n` bytes is `lsl x0, x0, #k` when `n == 2^k`, otherwise `mov x9, #n`
+then `mul x0, x0, x9`. Loads and stores then go through `[x0]` (`ldr w0`/`ldr x0`)
+at the accessed type's width.
+
+**Tests unlocked:** `ARM64_TIER=6` — pointer- and array-only programs from all of
+`test/valid`.
+
+**Stage 186 scope (see `docs/stages/ClaudeC99-spec-stage-186-arm64-pointers-arrays.md`):**
+- **Phase 6 is split.** AST analysis of the 742 programs outside the manifest found
+  328 that need only Phase 6 features: 217 pointers and arrays only, 80 pointers and
+  arrays plus structs or unions, 17 structs or unions only, and 14 function pointers.
+  Pointers and arrays come first because the rest builds on their addressing model,
+  expression types and object layout. Structs, unions, function pointers and string
+  literals move to Phase 6b.
+- Expression types come from a new `arm64_expr_type`, which replaces
+  `arm64_expr_is_long` as the source of truth. Scalar variables keep the Stage 185
+  direct access, so tiers 1–5 ARM64 output is unchanged.
+- Pointer relational compares use unsigned condition codes (`lo`/`ls`/`hi`/`hs`), and
+  pointer difference divides by the element size. `sizeof` is a signed `long` on ARM64
+  until Phase 7.
+- Static initializers allow integer constants, `0`, `&x`, `&a[k]` and array names,
+  emitted as `.quad _x+off`.
+- Tier 6 is drawn from all of `test/valid`: 205 existing tests plus 4 new ones, for
+  209 entries and 776 tests in scope. Left out: 9 tests that declare function-pointer
+  objects (Phase 6b) and `stdlib/test_calloc__0` (unsigned `size_t` parameters,
+  Phase 7).
+
+---
+
+## Phase 6b — Structs, Unions, Function Pointers and Strings (Stage 187)
+
+**Goal:** Compile struct and union objects, member access, indirect calls through
+function pointers (moved here from Phase 4 by Stage 184), and string literals (moved
+here from Phase 5 by Stage 185).
+
+- Struct and union layout: fixed positive offsets, same as x86-64 (no ABI difference
+  for structs in memory on ARM64); `.` and `->`; struct copy
+- Compound literals and designated initializers
+- Structs passed and returned by value under the Apple ABI: up to 16 bytes in
+  `x0`/`x1`, larger by hidden pointer, with `x8` holding the address for a returned
+  struct
 - Indirect call: function address via `adrp`/`add` (`_f@PAGE`/`_f@PAGEOFF`), then
   `blr x<n>`
-- String literals (moved here from Phase 5 by Stage 185):
-  `.section __TEXT,__cstring,cstring_literals` plus `.asciz`, with the address
-  loaded by `adrp`/`add`
+- String literals: `.section __TEXT,__cstring,cstring_literals` plus `.asciz`, with
+  the address loaded by `adrp`/`add`
 
-**Tests unlocked:** `ARM64_TIER=6` — `pointers/`, `arrays/`, `structs/`.
+**Tests unlocked:** `ARM64_TIER=7` — struct, union, function-pointer and string
+programs.
 
 ---
 
@@ -444,7 +494,7 @@ ARM64 has explicit-width load/store for all sizes. Writing a `w` register
 | `int`     | `ldr w0, [x1]` | `ldrsw x0, [x1]`    | `str w0` |
 | `long`/ptr| `ldr x0, [x1]` | —                   | `str x0` |
 
-**Tests unlocked:** `ARM64_TIER=7` — `chars/`, `casting/`, `bitwise/`.
+**Tests unlocked:** `ARM64_TIER=8` — `chars/`, `casting/`, `bitwise/`.
 
 ---
 
@@ -464,7 +514,7 @@ ARM64 floating-point uses NEON/VFP registers: `s0`–`s31` (float), `d0`–`d31`
 **Note:** The peephole optimizer (`-O2`) is x86-64 specific text-pattern matching. On the
 ARM64 backend, `-O2` is a no-op until a separate ARM64 peephole pass is added later.
 
-**Tests unlocked:** `ARM64_TIER=8` — `floating_point/`.
+**Tests unlocked:** `ARM64_TIER=9` — `floating_point/`.
 
 ---
 
@@ -481,7 +531,7 @@ The `va_start` / `va_arg` / `va_end` macro expansion in the preamble must be rew
 for the ARM64 ABI. External variadic calls (`printf`, `scanf`) use `bl _printf` etc.
 with args in `x0`–`x7` / `v0`–`v7` as normal.
 
-**Tests unlocked:** `ARM64_TIER=9` — `varargs/`, `stdlib/`.
+**Tests unlocked:** `ARM64_TIER=10` — `varargs/`, `stdlib/`.
 
 ---
 
@@ -489,7 +539,7 @@ with args in `x0`–`x7` / `v0`–`v7` as normal.
 
 **Goal:** All test categories pass on ARM64; compiler bootstraps itself.
 
-Set `ARM64_TIER=10` and run the full suite including `enums/`, `typedefs/`, `unions/`,
+Set `ARM64_TIER=11` and run the full suite including `enums/`, `typedefs/`, `unions/`,
 `misc/`, `preprocessor/`, and all `integration/` run tests. Fix any remaining gaps.
 
 Then run the C0→C1→C2 self-hosting bootstrap with the ARM64 backend:
@@ -514,13 +564,14 @@ spec and implementation are committed.
 | 3     | 183   | Control flow                                         | Tier 3 — comparisons/control_flow             | [x]  |
 | 4     | 184   | Functions and calls                                  | Tier 4 — functions                            | [x]  |
 | 5     | 185   | Globals, static locals                               | Tier 5 — declarations                         | [x]  |
-| 6     | 186   | Pointers, arrays, structs, string literals           | Tier 6 — pointers/arrays/structs/strings      | [ ]  |
-| 7     | 187   | Type-width loads, sign extension                     | Tier 7 — chars/casting/bitwise                | [ ]  |
-| 8     | 188   | Float and double                                     | Tier 8 — floating_point                       | [ ]  |
-| 9     | 189   | Variadic functions, printf                           | Tier 9 — varargs/stdlib                       | [ ]  |
-| 10    | 190   | Full test suite + ARM64 self-host                    | Tier 10 — complete                            | [ ]  |
+| 6a    | 186   | Pointers, arrays                                     | Tier 6 — pointer/array programs               | [ ]  |
+| 6b    | 187   | Structs, unions, function pointers, string literals  | Tier 7 — structs/funcptrs/strings             | [ ]  |
+| 7     | 188   | Type-width loads, sign extension                     | Tier 8 — chars/casting/bitwise                | [ ]  |
+| 8     | 189   | Float and double                                     | Tier 9 — floating_point                       | [ ]  |
+| 9     | 190   | Variadic functions, printf                           | Tier 10 — varargs/stdlib                      | [ ]  |
+| 10    | 191   | Full test suite + ARM64 self-host                    | Tier 11 — complete                            | [ ]  |
 
-**Next up:** Phase 6 (stage 186) — pointers, arrays, structs and string literals (spec not yet written).
+**Next up:** Phase 6a (stage 186) — pointers and arrays (spec: `docs/stages/ClaudeC99-spec-stage-186-arm64-pointers-arrays.md`).
 
 ### Open items (as of Stage 185)
 
@@ -555,7 +606,12 @@ spec and implementation are committed.
   `long` variable computing in 32 bits. Their tests are in tiers 3 and 5. See
   `docs/defects/`.
 - **ARM64 frame limit.** Frames above 4095 bytes (the `sub sp, sp, #imm` range) are
-  rejected. Large arrays in Phase 6 will need a multi-instruction `sub`.
+  rejected. Large arrays will need a multi-instruction `sub`; no tier-6 candidate
+  needs one.
+- **No pointer diagnostics on ARM64.** The ARM64 backend does not repeat x86's
+  pointer-compatibility diagnostics; `test/invalid` runs only on x86.
+- **`sizeof` is signed on ARM64.** It is a signed `long` until Phase 7 (x86 makes it
+  an unsigned `long`).
 
 The Rosetta 2 path (Phase 0B) gives a fully working compiler on M1 with no new ISA
 work, acting as a correctness baseline while the native ARM64 backend is built phase
