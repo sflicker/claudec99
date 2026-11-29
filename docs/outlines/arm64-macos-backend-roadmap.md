@@ -549,12 +549,10 @@ spec and implementation are committed.
   function node as unsigned, so the ARM64 backend cannot reject `unsigned` return types.
   This is harmless for now, because the int → long conversion is a sign extension either
   way. It needs a parser field by Phase 7.
-- **x86 `long` `++`/`--`** (found while planning Stage 185): on a `long` local,
-  static or global, `++`/`--` computes in 32 bits, so `long v = 5000000000L; v++;`
-  is wrong. ARM64 is correct. To be written up as defect 3; until it is fixed,
-  target-neutral tests avoid `++`/`--` on `long` values outside the 32-bit range.
-- **x86 defect 2** (found while planning Stage 183): 64-bit `case` values outside the
-  imm32 range and mixed-width `?:` sign extension. See `docs/defects/`.
+- **x86 defects 2 and 3 fixed** (version `00.03.01850100`): 64-bit `case` values
+  outside the imm32 range, mixed-width `?:` sign extension, and `++`/`--` on a
+  `long` variable computing in 32 bits. Their tests are in tiers 3 and 5. See
+  `docs/defects/`.
 - **ARM64 frame limit.** Frames above 4095 bytes (the `sub sp, sp, #imm` range) are
   rejected. Large arrays in Phase 6 will need a multi-instruction `sub`.
 

@@ -901,6 +901,16 @@ static void emit_store_global(CodeGen *cg, const char *pfx, const char *name, in
     }
 }
 
+/* Defect 3: integer ++/-- step on a named variable.  An 8-byte variable
+ * (long / long long) is stepped in 64 bits; narrower ones in 32 bits. */
+static void emit_int_step(CodeGen *cg, const char *op, int is_long) {
+    int inc = strcmp(op, "++") == 0;
+    if (is_long)
+        fprintf(cg->output, "    %s rax, 1\n", inc ? "add" : "sub");
+    else
+        fprintf(cg->output, "    %s eax, 1\n", inc ? "add" : "sub");
+}
+
 static void codegen_expression(CodeGen *cg, ASTNode *node);
 
 /* Stage 86: record the source position of the node currently being compiled
@@ -3770,16 +3780,13 @@ static void codegen_expression(CodeGen *cg, ASTNode *node) {
                 node->result_type = TYPE_POINTER;
                 node->full_type = lv->full_type;
             } else {
-                if (strcmp(node->value, "++") == 0) {
-                    fprintf(cg->output, "    add eax, 1\n");
-                } else {
-                    fprintf(cg->output, "    sub eax, 1\n");
-                }
+                int is_long = lv->size == 8;
+                emit_int_step(cg, node->value, is_long);
                 if (lv->is_static)
-                    emit_store_global(cg, "", lv->static_label, lv->size, 0);
+                    emit_store_global(cg, "", lv->static_label, lv->size, is_long);
                 else
-                    emit_store_local(cg, lv->offset, lv->size, 0);
-                node->result_type = TYPE_INT;
+                    emit_store_local(cg, lv->offset, lv->size, is_long);
+                node->result_type = is_long ? lv->kind : TYPE_INT;
             }
         } else {
             GlobalVar *gv = codegen_find_global(cg, var_name);
@@ -3798,13 +3805,10 @@ static void codegen_expression(CodeGen *cg, ASTNode *node) {
                 node->result_type = TYPE_POINTER;
                 node->full_type = gv->full_type;
             } else {
-                if (strcmp(node->value, "++") == 0) {
-                    fprintf(cg->output, "    add eax, 1\n");
-                } else {
-                    fprintf(cg->output, "    sub eax, 1\n");
-                }
-                emit_store_global(cg, sp(cg), gv->name, gv->size, 0);
-                node->result_type = TYPE_INT;
+                int is_long = gv->size == 8;
+                emit_int_step(cg, node->value, is_long);
+                emit_store_global(cg, sp(cg), gv->name, gv->size, is_long);
+                node->result_type = is_long ? gv->kind : TYPE_INT;
             }
         }
         return;
@@ -3844,18 +3848,17 @@ static void codegen_expression(CodeGen *cg, ASTNode *node) {
                 node->result_type = TYPE_POINTER;
                 node->full_type = lv->full_type;
             } else {
-                fprintf(cg->output, "    mov ecx, eax\n");  /* save old value */
-                if (strcmp(node->value, "++") == 0) {
-                    fprintf(cg->output, "    add eax, 1\n");
-                } else {
-                    fprintf(cg->output, "    sub eax, 1\n");
-                }
+                int is_long = lv->size == 8;
+                fprintf(cg->output, is_long ? "    mov rcx, rax\n"
+                                            : "    mov ecx, eax\n");  /* save old value */
+                emit_int_step(cg, node->value, is_long);
                 if (lv->is_static)
-                    emit_store_global(cg, "", lv->static_label, lv->size, 0);
+                    emit_store_global(cg, "", lv->static_label, lv->size, is_long);
                 else
-                    emit_store_local(cg, lv->offset, lv->size, 0);
-                fprintf(cg->output, "    mov eax, ecx\n");  /* result: old value */
-                node->result_type = TYPE_INT;
+                    emit_store_local(cg, lv->offset, lv->size, is_long);
+                fprintf(cg->output, is_long ? "    mov rax, rcx\n"
+                                            : "    mov eax, ecx\n");  /* result: old value */
+                node->result_type = is_long ? lv->kind : TYPE_INT;
             }
         } else {
             GlobalVar *gv = codegen_find_global(cg, var_name);
@@ -3876,15 +3879,14 @@ static void codegen_expression(CodeGen *cg, ASTNode *node) {
                 node->result_type = TYPE_POINTER;
                 node->full_type = gv->full_type;
             } else {
-                fprintf(cg->output, "    mov ecx, eax\n");  /* save old value */
-                if (strcmp(node->value, "++") == 0) {
-                    fprintf(cg->output, "    add eax, 1\n");
-                } else {
-                    fprintf(cg->output, "    sub eax, 1\n");
-                }
-                emit_store_global(cg, sp(cg), gv->name, gv->size, 0);
-                fprintf(cg->output, "    mov eax, ecx\n");  /* result: old value */
-                node->result_type = TYPE_INT;
+                int is_long = gv->size == 8;
+                fprintf(cg->output, is_long ? "    mov rcx, rax\n"
+                                            : "    mov ecx, eax\n");  /* save old value */
+                emit_int_step(cg, node->value, is_long);
+                emit_store_global(cg, sp(cg), gv->name, gv->size, is_long);
+                fprintf(cg->output, is_long ? "    mov rax, rcx\n"
+                                            : "    mov eax, ecx\n");  /* result: old value */
+                node->result_type = is_long ? gv->kind : TYPE_INT;
             }
         }
         return;
@@ -5109,6 +5111,17 @@ static void codegen_expression(CodeGen *cg, ASTNode *node) {
         TypeKind common_fp = TYPE_INT; /* TYPE_INT means "not FP" here */
         if (type_is_fp(pre_tk) || type_is_fp(pre_fk))
             common_fp = fp_common_arith_kind(pre_tk, pre_fk);
+        /* Defect 2B: when the common integer type is 64-bit, a signed 32-bit
+         * branch is sign-extended before the join.  An unsigned 32-bit branch
+         * is already zero-extended (32-bit writes clear the upper half). */
+        int common_is_64 = 0;
+        if (!type_is_fp(common_fp) &&
+            pre_tk != TYPE_POINTER && pre_fk != TYPE_POINTER) {
+            TypeKind ck = common_arith_kind(promote_kind(pre_tk),
+                                            promote_kind(pre_fk));
+            common_is_64 = (ck == TYPE_LONG || ck == TYPE_LONG_LONG ||
+                            ck == TYPE_UNSIGNED_LONG_LONG);
+        }
 
         codegen_expression(cg, cond_node);
         if (type_is_fp(cond_node->result_type)) {
@@ -5125,12 +5138,18 @@ static void codegen_expression(CodeGen *cg, ASTNode *node) {
         codegen_expression(cg, true_node);
         if (type_is_fp(common_fp))
             emit_fp_widen_if_needed(cg, true_node->result_type, common_fp);
+        else if (common_is_64 && promote_kind(true_node->result_type) == TYPE_INT &&
+                 !true_node->is_unsigned)
+            fprintf(cg->output, "    movsxd rax, eax\n");
         fprintf(cg->output, "    jmp .L_cond_end_%d\n", label_id);
 
         fprintf(cg->output, ".L_cond_false_%d:\n", label_id);
         codegen_expression(cg, false_node);
         if (type_is_fp(common_fp))
             emit_fp_widen_if_needed(cg, false_node->result_type, common_fp);
+        else if (common_is_64 && promote_kind(false_node->result_type) == TYPE_INT &&
+                 !false_node->is_unsigned)
+            fprintf(cg->output, "    movsxd rax, eax\n");
         fprintf(cg->output, ".L_cond_end_%d:\n", label_id);
 
         TypeKind tk = true_node->result_type;
@@ -6462,9 +6481,17 @@ static void codegen_statement(CodeGen *cg, ASTNode *node, int is_main) {
             ASTNode *label_node = entry->node;
             if (label_node->type == AST_CASE_SECTION) {
                 if (disc_is_64) {
+                    /* Defect 2A: cmp r64 only takes a sign-extended imm32,
+                     * so wider case values go through rcx. */
+                    const char *cv = label_node->children[0]->value;
+                    long v = strtol(cv, NULL, 0);
                     fprintf(cg->output, "    mov rax, [rsp]\n");
-                    fprintf(cg->output, "    cmp rax, %s\n",
-                            label_node->children[0]->value);
+                    if (v < -2147483647L - 1 || v > 2147483647L) {
+                        fprintf(cg->output, "    mov rcx, %s\n", cv);
+                        fprintf(cg->output, "    cmp rax, rcx\n");
+                    } else {
+                        fprintf(cg->output, "    cmp rax, %s\n", cv);
+                    }
                 } else {
                     fprintf(cg->output, "    mov eax, [rsp]\n");
                     fprintf(cg->output, "    cmp eax, %s\n",

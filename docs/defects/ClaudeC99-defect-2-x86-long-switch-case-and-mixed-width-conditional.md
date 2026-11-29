@@ -5,7 +5,7 @@ for the ARM64 backend were also run on the `x86_64-macos` target.
 **Affects:** the x86 backend (`src/codegen.c`), on both `x86_64-linux` and
 `x86_64-macos`. The ARM64 backend is not affected; Stage 183 implements both
 cases correctly there.
-**Status:** open. Planned as a small x86 fix stage after Stage 183.
+**Status:** fixed (2026-11-28), together with defect 3. See "Fix" below.
 
 ## Bug A — `switch` on a `long` with a `case` value outside the 32-bit range
 
@@ -59,3 +59,26 @@ plan because they fail on x86:
 - `expressions/test_conditional_mixed_width__1.c` (Bug B, the program above)
 
 When the fix lands, add both to `test/valid/arm64_tiers.txt` at tier 3.
+
+## Fix
+
+- **Bug A:** in the `AST_SWITCH_STATEMENT` dispatch, a 64-bit discriminant's
+  case value outside `INT32_MIN..INT32_MAX` is loaded with `mov rcx, <value>`
+  and compared with `cmp rax, rcx`. Values in range still use `cmp rax, imm`,
+  so existing output is unchanged.
+- **Bug B:** `AST_CONDITIONAL_EXPR` computes the common integer type of the two
+  branches up front (alongside the Stage 114 floating-point check). When it is
+  64-bit, a branch whose promoted type is signed `int` gets `movsxd rax, eax`
+  before the jump or the end label. An `unsigned int` branch is left alone: its
+  32-bit write already cleared the upper half, and sign-extending it would turn
+  `4294967295U` into `-1`. (A first version of the fix missed this; the full
+  `.asm` comparison caught it in `test_cond_mixed_int_types__1`.)
+
+Both tests above were added and listed in `test/valid/arm64_tiers.txt` at
+tier 3. A third test, `expressions/test_conditional_mixed_width_unsigned__3.c`,
+covers the unsigned case; it is x86-only for now because the ARM64 backend
+rejects `unsigned` until Phase 7.
+
+The fixes ship as version `00.03.01850100` (Stage 185, substage 01). Portable
+suite 2186/2186 on macOS; ARM64 tier 5 567/567. Linux-target `.asm` changes
+only for `test_long_prefix_dec__41` (defect 3) and the new tests.

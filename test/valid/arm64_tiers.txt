@@ -444,6 +444,9 @@
 3 stdlib/test_stdlib_exit_failure__1.c
 3 typedefs/test_typedef_65_aliases__3.c
 3 typedefs/test_typedef_block_scope__3.c
+# Added with the defect 2 fix (x86 64-bit case values, mixed-width ?:)
+3 control_flow/test_switch_long_discriminant__7.c
+3 expressions/test_conditional_mixed_width__1.c
 
 # Tier 4 — Phase 4 (stage 184)
 4 bitwise/test_complement_var_long__253.c
@@ -573,3 +576,5 @@
 5 declarations/test_static_local_long_const_init__1.c
 5 declarations/test_extern_libc_global__1.c
 5 functions/test_param_shadows_global__8.c
+# Added with the defect 3 fix (x86 long ++/--)
+5 assignment/test_long_inc_dec_wide__1.c
